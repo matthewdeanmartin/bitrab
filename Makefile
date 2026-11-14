@@ -303,7 +303,7 @@ make_docs:
 make-docs: make_docs
 
 check_md:
-	$(NO_COLOR_ENV) $(VENV) linkcheckMarkdown README.md
+	$(NO_COLOR_ENV) uv run --no-build --python 3.14 --with-requirements docs/requirements.txt mkdocs build --strict --clean
 	$(NO_COLOR_ENV) $(VENV) markdownlint README.md --config .markdownlintrc
 	$(NO_COLOR_ENV) $(VENV) mdformat --check README.md docs/*.md
 

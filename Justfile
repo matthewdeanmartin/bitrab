@@ -249,7 +249,7 @@ make-docs:
 
 # Run markdown checks without mutating files.
 check-md:
-    {{NO_COLOR_ENV}} {{venv}} linkcheckMarkdown README.md
+    {{NO_COLOR_ENV}} uv run --no-build --python 3.14 --with-requirements docs/requirements.txt mkdocs build --strict --clean
     {{NO_COLOR_ENV}} {{venv}} markdownlint README.md --config .markdownlintrc
     {{NO_COLOR_ENV}} {{venv}} mdformat --check README.md docs/*.md
 

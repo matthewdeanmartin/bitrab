@@ -87,28 +87,20 @@ The docs call these differences out explicitly instead of pretending full compat
 
 ## Docs
 
-- [Quick start](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/quickstart.md)
-- [Installation](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/installation.md)
-- [Running pipelines](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/running.md)
-- [Key concepts](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/concepts.md)
-- [Local vs GitLab differences](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/differences.md)
-- [CLI reference](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/cli.md)
+- [Quick start](https://bitrab.readthedocs.io/en/latest/quickstart/)
+- [Installation](https://bitrab.readthedocs.io/en/latest/installation/)
+- [Running pipelines](https://bitrab.readthedocs.io/en/latest/running/)
+- [Key concepts](https://bitrab.readthedocs.io/en/latest/concepts/)
+- [Local vs GitLab differences](https://bitrab.readthedocs.io/en/latest/differences/)
+- [CLI reference](https://bitrab.readthedocs.io/en/latest/cli/)
 
 GITLAB is a trademark of GitLab Inc. Bitrab is not affiliated with, endorsed by, or approved by GitLab Inc.
 
 ## Project Links
 
 - [GitHub](https://github.com/matthewdeanmartin/bitrab)
+- [Homepage](https://matthewdeanmartin.github.io/bitrab/)
 - [PyPI](https://pypi.org/project/bitrab/)
 - [Documentation](https://bitrab.readthedocs.io/en/latest/)
 - [Bug Tracker](https://github.com/matthewdeanmartin/bitrab/issues)
 - [Change Log](https://github.com/matthewdeanmartin/bitrab/blob/main/CHANGELOG.md)
-
-
-## Python 3.15 RC3 verification (2026-10-04)
-
-Refreshed dependencies with `uv lock --upgrade`; lock check passes. 1014 tests pass / 4 skip with stable and prerelease-allowed dependencies on Python 3.15.0rc3 and on 3.14.7, using published wheels only. The experimental environments selected no dependency prereleases. Full development setup remains wheel-blocked by aiohttp >3.13.2; broad quality gates requiring it were not run.
-
-Full RC3 suites and installed-wheel TOML/JSON round trips pass without rtoml or orjson. These portable fallbacks already exist on PyPI; no new fallback was added.
-
-No dependency source builds or GitHub jobs. Changes local; human operators decide releases and upstream reporting.

@@ -6,6 +6,8 @@ on:
     types: [released]
 permissions:
   contents: read
+env:
+  UV_PYTHON: '3.14'
 jobs:
   bump:
     runs-on: ubuntu-latest
@@ -21,9 +23,9 @@ jobs:
           ref: ${{ github.event.release.target_commitish }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up Python 3.15
+      - name: Set up Python 3.14
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with: {python-version: '3.15'}
+        with: {python-version: '3.14'}
       - name: Set up uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
@@ -72,9 +74,9 @@ jobs:
           ref: ${{ needs.bump.outputs.branch }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up Python 3.15
+      - name: Set up Python 3.14
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with: {python-version: '3.15'}
+        with: {python-version: '3.14'}
       - name: Set up uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
