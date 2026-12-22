@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - 2026-07-07
 ### Added
 - GitLab `!reference` support resolved against the merged include graph before `extends`, including nested references, list splicing, scalar lookup, missing-target diagnostics, depth limits, and circular-reference detection.
 - `workflow: rules` pipeline gating using the shared rule evaluator. Matching variables merge into pipeline/job variables; `when: never` skips validation cleanly and gives `run` the distinct exit code 3.
@@ -23,9 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bitrab run --refresh` (with `--incremental`) to force every job to run while still recording fresh fingerprints, and `bitrab run --dry-run --incremental` to report which jobs *would* be memoized.
 - `bitrab clean --what fingerprints` / `bitrab folder clean --what fingerprints`, and fingerprint store size reporting in `bitrab folder status`.
 - Python 3.15 support.
-
-### Changed
-- Requires Python 3.11 or newer; Python 3.10 is no longer supported.
 
 ## [0.4.0] - 2026-04-26
 ### Added
@@ -93,7 +90,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry mechanism
 - Unit test friendly stdout
 
-[Unreleased]: https://github.com/matthewdeanmartin/bitrab/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.1.0...v0.2.0
