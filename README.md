@@ -87,18 +87,19 @@ The docs call these differences out explicitly instead of pretending full compat
 
 ## Docs
 
-- [Quick start](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/quickstart.md)
-- [Installation](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/installation.md)
-- [Running pipelines](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/running.md)
-- [Key concepts](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/concepts.md)
-- [Local vs GitLab differences](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/differences.md)
-- [CLI reference](https://github.com/matthewdeanmartin/bitrab/blob/main/docs/cli.md)
+- [Quick start](https://bitrab.readthedocs.io/en/latest/quickstart/)
+- [Installation](https://bitrab.readthedocs.io/en/latest/installation/)
+- [Running pipelines](https://bitrab.readthedocs.io/en/latest/running/)
+- [Key concepts](https://bitrab.readthedocs.io/en/latest/concepts/)
+- [Local vs GitLab differences](https://bitrab.readthedocs.io/en/latest/differences/)
+- [CLI reference](https://bitrab.readthedocs.io/en/latest/cli/)
 
 GITLAB is a trademark of GitLab Inc. Bitrab is not affiliated with, endorsed by, or approved by GitLab Inc.
 
 ## Project Links
 
 - [GitHub](https://github.com/matthewdeanmartin/bitrab)
+- [Homepage](https://matthewdeanmartin.github.io/bitrab/)
 - [PyPI](https://pypi.org/project/bitrab/)
 - [Documentation](https://bitrab.readthedocs.io/en/latest/)
 - [Bug Tracker](https://github.com/matthewdeanmartin/bitrab/issues)

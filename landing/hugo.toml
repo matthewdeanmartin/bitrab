@@ -1,0 +1,11 @@
+baseURL = "https://matthewdeanmartin.github.io/bitrab/"
+locale = "en-us"
+title = "Bitrab"
+disableKinds = ["taxonomy", "term", "RSS"]
+
+[params]
+  description = "Run GitLab-style CI pipelines locally for faster feedback before you push."
+  version = "0.5.0"
+  github = "https://github.com/matthewdeanmartin/bitrab"
+  docs = "https://bitrab.readthedocs.io/en/latest/"
+  pypi = "https://pypi.org/project/bitrab/"

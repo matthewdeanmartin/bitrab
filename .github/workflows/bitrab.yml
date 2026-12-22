@@ -14,6 +14,7 @@ permissions:
   contents: read
 
 env:
+  UV_PYTHON: '3.14'
   UV_LINK_MODE: copy
   UV_PROJECT_ENVIRONMENT: .venv
   UV_CACHE_DIR: .uv
@@ -27,13 +28,13 @@ jobs:
     name: Bitrab (parallel, threads)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.14'
-      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      - uses: actions/cache@v6.1.0
         with:
           path: |
             .venv
