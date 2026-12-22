@@ -55,14 +55,10 @@ issues = "https://github.com/matthewdeanmartin/bitrab/issues/"
 
 [project.optional-dependencies]
 fast = [
-    "orjson>=3.11.6; python_version < '3.15'",
-    "orjson>=3.13.0; python_version >= '3.15'",
     "rtoml; python_version < '3.15'",
     "rtoml>=0.14.0; python_version >= '3.15'",
 ]
 all = [
-    "orjson>=3.11.6; python_version < '3.15'",
-    "orjson>=3.13.0; python_version >= '3.15'",
     "rtoml; python_version < '3.15'",
     "rtoml>=0.14.0; python_version >= '3.15'",
 ]
@@ -124,8 +120,7 @@ dev = [
     "mdformat>=0.5.0",
     "codespell>=2.2.6",
     "pyenchant>=3.2.2",
-    "keepachangelog-manager-fork[fast]>=6.8.0; python_version < '3.15'",
-    "keepachangelog-manager-fork[stdlib]>=6.8.0; python_version >= '3.15'",
+    "keepachangelog-manager-fork>=6.11.1",
 ]
 
 [tool.uv]
