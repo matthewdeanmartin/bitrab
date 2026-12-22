@@ -69,6 +69,10 @@ all = [
 
 [dependency-groups]
 dev = [
+    # Called by make targets and scripts; CI used to install these with pipx.
+    "isort",
+    "coderoller",
+
     "jiggle-version>=2.1.0",
     "troml-dev-status>=0.6.0",
     "dont-be-lazy>=0.1.2",
@@ -265,7 +269,7 @@ exclude = [
 convention = "google"
 
 [tool.scriv]
-version = "literal: pyproject.toml: tool.poetry.version"
+version = "literal: pyproject.toml: project.version"
 format = "md"
 main_branches = "master, main, develop, dev"
 
