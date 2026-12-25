@@ -166,7 +166,7 @@ def _documents(data: bytes, source: str) -> list[dict[str, Any]]:
         docs = list(yaml.load_all(io.BytesIO(data)))
     except Exception as exc:
         raise GitlabRunnerError(f"Failed to parse YAML from {source!r}: {exc}") from exc
-    result = [{} if doc is None else doc for doc in docs]
+    result: list[dict[str, Any]] = [{} if doc is None else doc for doc in docs]
     if not all(isinstance(doc, dict) for doc in result):
         raise GitlabRunnerError(f"{source}: each YAML document must be a mapping")
     return result
