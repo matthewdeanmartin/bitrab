@@ -36,6 +36,9 @@ jobs:
         run: hugo --source landing --minify --gc --panicOnWarning
       - name: Include generated API reference
         run: cp -R docs/bitrab landing/public/api
+      - name: Apply security policies to the built pages
+        working-directory: .
+        run: python3 -X utf8 .github/pages_policy.py landing/public
       - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: landing/public
