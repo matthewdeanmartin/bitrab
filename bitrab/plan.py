@@ -4,6 +4,7 @@ import copy
 import dataclasses
 import itertools
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,26 @@ def parse_duration(value: Any) -> float | None:
         return None
 
 
+def parse_needs(raw: Any) -> tuple[list[str] | None, list[str]]:
+    """Return ``(needed job names, those marked artifacts: false)``; None means no ``needs:``.
+
+    Entries that point into other projects or pipelines are left out, because
+    nothing local can satisfy them.
+    """
+    if not isinstance(raw, list):
+        return None, []
+    names: list[str] = []
+    without_artifacts: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict) and "job" in item and not {"project", "pipeline"} & item.keys():
+            names.append(str(item["job"]))
+            if item.get("artifacts") is False:
+                without_artifacts.append(names[-1])
+    return names, without_artifacts
+
+
 def parse_rule_configs(rules_raw: Any) -> list[RuleConfig]:
     """Parse job or workflow rule mappings into shared ``RuleConfig`` objects."""
     rules: list[RuleConfig] = []
@@ -63,16 +84,7 @@ def parse_rule_configs(rules_raw: Any) -> list[RuleConfig]:
     for raw in rules_raw:
         if not isinstance(raw, dict):
             continue
-        rule_needs: list[str] | None = None
-        if "needs" in raw:
-            rule_needs = []
-            needs_raw = raw["needs"]
-            if isinstance(needs_raw, list):
-                for item in needs_raw:
-                    if isinstance(item, str):
-                        rule_needs.append(item)
-                    elif isinstance(item, dict) and "job" in item:
-                        rule_needs.append(str(item["job"]))
+        rule_needs, rule_needs_without_artifacts = parse_needs(raw.get("needs"))
 
         rule_exists: list[str] | None = None
         if "exists" in raw:
@@ -106,6 +118,7 @@ def parse_rule_configs(rules_raw: Any) -> list[RuleConfig]:
                 allow_failure=raw.get("allow_failure") if isinstance(raw.get("allow_failure"), bool) else None,
                 variables=variables,
                 needs=rule_needs,
+                needs_without_artifacts=rule_needs_without_artifacts,
                 exists=rule_exists,
                 changes=rule_changes,
                 compare_to=rule_compare_to,
@@ -528,14 +541,7 @@ class PipelineProcessor:
                 allow_failure_exit_codes = [int(c) for c in codes_val if isinstance(c, (int, str)) and str(c).isdigit()]
 
         # needs: DAG dependencies
-        needs_raw = job_data.get("needs", [])
-        needs: list[str] = []
-        if isinstance(needs_raw, list):
-            for item in needs_raw:
-                if isinstance(item, str):
-                    needs.append(item)
-                elif isinstance(item, dict) and "job" in item:
-                    needs.append(str(item["job"]))
+        needs, needs_without_artifacts = parse_needs(job_data.get("needs"))
 
         # timeout: maximum seconds the job may run
         timeout = parse_duration(job_data.get("timeout"))
@@ -613,6 +619,7 @@ class PipelineProcessor:
             when=when,
             rules=rules,
             needs=needs,
+            needs_without_artifacts=needs_without_artifacts,
             timeout=timeout,
             artifacts_paths=artifacts_paths,
             artifacts_when=artifacts_when,
@@ -747,30 +754,25 @@ class PipelineProcessor:
         if not expanded_map:
             return jobs
 
-        for job in jobs:
-            # Resolve needs
-            if job.needs:
-                new_needs: list[str] = []
-                for dep in job.needs:
-                    if dep in existing_names:
-                        new_needs.append(dep)
-                    elif dep in expanded_map:
-                        new_needs.extend(expanded_map[dep])
-                    else:
-                        new_needs.append(dep)
-                job.needs = new_needs
+        def resolve(names: list[str]) -> list[str]:
+            resolved: list[str] = []
+            for name in names:
+                if name not in existing_names and name in expanded_map:
+                    resolved.extend(expanded_map[name])
+                else:
+                    resolved.append(name)
+            return resolved
 
-            # Resolve dependencies (artifact injection)
+        for job in jobs:
+            if job.needs is not None:
+                job.needs = resolve(job.needs)
+                job.needs_without_artifacts = resolve(job.needs_without_artifacts)
             if job.dependencies is not None:
-                new_deps: list[str] = []
-                for dep in job.dependencies:
-                    if dep in existing_names:
-                        new_deps.append(dep)
-                    elif dep in expanded_map:
-                        new_deps.extend(expanded_map[dep])
-                    else:
-                        new_deps.append(dep)
-                job.dependencies = new_deps
+                job.dependencies = resolve(job.dependencies)
+            for rule in job.rules:
+                if rule.needs is not None:
+                    rule.needs = resolve(rule.needs)
+                    rule.needs_without_artifacts = resolve(rule.needs_without_artifacts)
 
         return jobs
 
@@ -958,9 +960,7 @@ class LocalGitLabRunner:
         mutation_config = load_mutation_config(self.base_path)
         parallel_config = load_parallel_config(self.base_path)
         if parallel_backend is not None:
-            from bitrab.mutation import ParallelBackendConfig
-
-            parallel_config = ParallelBackendConfig(backend=parallel_backend)
+            parallel_config = dataclasses.replace(parallel_config, backend=parallel_backend)
 
         worktree_config = load_worktree_config(self.base_path)
         if use_worktrees is not None:
@@ -969,11 +969,9 @@ class LocalGitLabRunner:
         serial_config = load_serial_config(self.base_path)
         serial_active = serial_config.enabled if serial is None else bool(serial)
         if dry_run and not serial_active and parallel_backend is None and parallel_config.backend == "process":
-            from bitrab.mutation import ParallelBackendConfig
-
             # Dry runs never execute user scripts, so process isolation adds spawn
             # cost without providing any safety benefit.
-            parallel_config = ParallelBackendConfig(backend="thread")
+            parallel_config = dataclasses.replace(parallel_config, backend="thread")
         if serial_active:
             # Pin degree of parallelism to 1 — one job at a time, shared cwd.
             # Formatters / autofixers that mutate the real tree must run like
@@ -983,13 +981,12 @@ class LocalGitLabRunner:
             worktree_config = WorktreeConfig(enabled=False, root=worktree_config.root)
             safe_print("🔒 Serial mode: running one job at a time in the project root (worktrees disabled).")
 
-        event_collector = None
-        started_at = __import__("time").time()
-
+        started_at = time.time()
+        orchestrator: Any
         if use_tui or (ci_mode and not dry_run):
             from bitrab.tui.orchestrator import TUIOrchestrator
 
-            tui_orchestrator = TUIOrchestrator(
+            orchestrator = TUIOrchestrator(
                 self.job_executor,
                 maximum_degree_of_parallelism=maximum_degree_of_parallelism,
                 mutation_config=mutation_config,
@@ -997,18 +994,8 @@ class LocalGitLabRunner:
                 worktree_config=worktree_config,
                 fingerprints=fingerprints,
             )
-            if use_tui:
-                from bitrab.tui.app import PipelineApp
-
-                app = PipelineApp(pipeline, tui_orchestrator, close_on_completion=exit_on_completion)
-                exit_code = app.run()
-                if exit_code:
-                    raise RuntimeError("Pipeline failed — see TUI output for details")
-            else:
-                tui_orchestrator.execute_pipeline_ci(pipeline)
-            event_collector = tui_orchestrator.event_collector
         else:
-            self.orchestrator = StageOrchestrator(
+            orchestrator = self.orchestrator = StageOrchestrator(
                 self.job_executor,
                 maximum_degree_of_parallelism=maximum_degree_of_parallelism,
                 dry_run=dry_run,
@@ -1017,11 +1004,26 @@ class LocalGitLabRunner:
                 worktree_config=worktree_config,
                 fingerprints=fingerprints,
             )
-            self.orchestrator.execute_pipeline(pipeline)
-            event_collector = getattr(self.orchestrator, "event_collector", None)
 
-        if not dry_run and event_collector is not None:
-            persist_run_log(self.base_path, event_collector, started_at, pipeline)
+        try:
+            if use_tui:
+                from bitrab.tui.app import PipelineApp
+
+                orchestrator.prepare_for_tui()
+                app = PipelineApp(pipeline, orchestrator, close_on_completion=exit_on_completion)
+                exit_code = app.run()
+                if app.internal_error is not None:
+                    raise app.internal_error
+                if exit_code:
+                    raise RuntimeError("Pipeline failed — see TUI output for details")
+            elif ci_mode and not dry_run:
+                orchestrator.execute_pipeline_ci(pipeline)
+            else:
+                orchestrator.execute_pipeline(pipeline)
+        finally:
+            # A failed run is the one whose log matters most.
+            if not dry_run and orchestrator.event_collector is not None:
+                persist_run_log(self.base_path, orchestrator.event_collector, started_at, pipeline)
         return True
 
 

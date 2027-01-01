@@ -46,9 +46,48 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-classes">Classes</h2>
 <dl>
+<dt id="bitrab.config.loader.ConfigDocument"><code class="flex name class">
+<span>class <span class="ident">ConfigDocument</span></span>
+<span>(</span><span>body: dict[str, Any],<br>source: str,<br>spec: dict[str, Any] = &lt;factory&gt;,<br>inputs: dict[str, InputDefinition] = &lt;factory&gt;)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@dataclass(frozen=True)
+class ConfigDocument:
+    &#34;&#34;&#34;Loaded YAML document set split into GitLab ``spec:`` metadata and body.&#34;&#34;&#34;
+
+    body: dict[str, Any]
+    source: str
+    spec: dict[str, Any] = field(default_factory=dict)
+    inputs: dict[str, InputDefinition] = field(default_factory=dict)</code></pre>
+</details>
+<div class="desc"><p>Loaded YAML document set split into GitLab <code>spec:</code> metadata and body.</p></div>
+<h3>Instance variables</h3>
+<dl>
+<dt id="bitrab.config.loader.ConfigDocument.body"><code class="name">var <span class="ident">body</span> : dict[str, typing.Any]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.config.loader.ConfigDocument.inputs"><code class="name">var <span class="ident">inputs</span> : dict[str, <a title="bitrab.config.inputs.InputDefinition" href="inputs.html#bitrab.config.inputs.InputDefinition">InputDefinition</a>]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.config.loader.ConfigDocument.source"><code class="name">var <span class="ident">source</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.config.loader.ConfigDocument.spec"><code class="name">var <span class="ident">spec</span> : dict[str, typing.Any]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+</dl>
+</dd>
 <dt id="bitrab.config.loader.ConfigurationLoader"><code class="flex name class">
 <span>class <span class="ident">ConfigurationLoader</span></span>
-<span>(</span><span>base_path: Path | None = None)</span>
+<span>(</span><span>base_path: Path | None = None,<br>offline: bool = False,<br>no_include_cache: bool = False,<br>include_cache_ttl: float = 600.0)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -64,21 +103,34 @@ el.replaceWith(d);
         yaml: YAML parser instance.
     &#34;&#34;&#34;
 
-    def __init__(self, base_path: Path | None = None):
+    def __init__(
+        self,
+        base_path: Path | None = None,
+        offline: bool = False,
+        no_include_cache: bool = False,
+        include_cache_ttl: float = DEFAULT_TTL_SECONDS,
+    ):
         if not base_path:
             self.base_path = Path.cwd()
         else:
             self.base_path = base_path
+        self.offline = offline
+        self.no_include_cache = no_include_cache
+        self.include_cache_ttl = include_cache_ttl
         self.yaml = YAML(typ=&#34;safe&#34;)
+        self.yaml.constructor.add_constructor(&#34;!reference&#34;, _construct_reference)
+        self.last_resolved_root_inputs: dict[str, str] = {}
 
     def load_config(self, config_path: Path | None = None) -&gt; dict[str, Any]:
         &#34;&#34;&#34;
         Load the main configuration file and process includes.
 
-        When *config_path* is not supplied (or equals the default
-        ``.gitlab-ci.yml``), the loader first checks whether a
-        ``.bitrab-ci.yml`` file exists in the same directory.  If both files
-        are present a warning is printed and ``.bitrab-ci.yml`` is used.
+        When *config_path* is not supplied the loader searches three locations
+        in priority order and warns when more than one candidate exists:
+
+        1. ``.bitrab/.bitrab-ci.yml``  — project-local bitrab config folder
+        2. ``.bitrab-ci.yml``          — root-level bitrab override
+        3. ``.gitlab-ci.yml``          — standard GitLab CI file (fallback)
 
         Args:
             config_path: Path to the configuration file.
@@ -87,34 +139,37 @@ el.replaceWith(d);
             The loaded and processed configuration.
 
         Raises:
-            GitLabCIError: If the configuration file is not found or fails to load.
+            GitlabRunnerError: If the configuration file is not found or fails to load.
         &#34;&#34;&#34;
-        import warnings
+        return self.load_config_with_inputs(config_path=config_path)
 
-        default_gitlab = self.base_path / &#34;.gitlab-ci.yml&#34;
-        default_bitrab = self.base_path / &#34;.bitrab-ci.yml&#34;
+    def load_config_with_inputs(
+        self,
+        config_path: Path | None = None,
+        input_values: dict[str, Any] | None = None,
+        prompt_missing_inputs: bool = False,
+    ) -&gt; dict[str, Any]:
+        &#34;&#34;&#34;
+        Load the main configuration file with optional root pipeline inputs.
 
+        Root inputs are compile-time values from the root ``spec:inputs`` header.
+        They are resolved and interpolated before includes are processed so they
+        can affect include inputs, job names, stages, scripts, and variables.
+        &#34;&#34;&#34;
         if config_path is None:
-            # Auto-detect: prefer .bitrab-ci.yml when available
-            if default_bitrab.exists():
-                if default_gitlab.exists():
-                    warnings.warn(
-                        &#34;Both .bitrab-ci.yml and .gitlab-ci.yml exist. Using .bitrab-ci.yml — remove .gitlab-ci.yml or pass -c .gitlab-ci.yml explicitly to suppress this warning.&#34;,
-                        stacklevel=2,
-                    )
-                config_path = default_bitrab
-            else:
-                config_path = default_gitlab
+            config_path = _resolve_config_auto(self.base_path)
 
         if not config_path.exists():
             raise GitlabRunnerError(f&#34;Configuration file not found: {config_path}&#34;)
 
-        config = self._load_yaml_file(config_path)
+        config_doc = self._load_yaml_file(config_path)
+        resolved_inputs = self._resolve_root_inputs(config_doc, input_values, prompt_missing_inputs)
+        self.last_resolved_root_inputs = resolved_inputs
+        config = interpolate_inputs(config_doc.body, resolved_inputs, config_doc.source)
         config = self._process_includes(config, config_path.parent)
+        return self._resolve_references(config)
 
-        return config
-
-    def _fetch_remote_yaml(self, url: str) -&gt; dict[str, Any]:
+    def _fetch_remote_yaml(self, url: str) -&gt; ConfigDocument:
         &#34;&#34;&#34;Fetch and parse a remote YAML file over HTTP/HTTPS.
 
         Args:
@@ -127,21 +182,117 @@ el.replaceWith(d);
             GitlabRunnerError: On network errors or non-200 responses or YAML
                 parse failures.
         &#34;&#34;&#34;
+        vendored = read_vendored(self.base_path, url)
+        if vendored is not None:
+            try:
+                return self._load_yaml_documents(io.BytesIO(vendored), url)
+            except Exception as exc:
+                raise GitlabRunnerError(f&#34;Failed to parse YAML from vendored include {url!r}: {exc}&#34;) from exc
+
+        if self.offline:
+            raise GitlabRunnerError(
+                f&#34;Remote include {url!r} is not vendored and cannot be loaded in offline mode; run &#39;bitrab vendor&#39; while network access is available&#34;
+            )
+
+        if not self.no_include_cache:
+            cached = read_cached(self.base_path, url, self.include_cache_ttl)
+            if cached is not None:
+                try:
+                    return self._load_yaml_documents(io.BytesIO(cached), url)
+                except Exception:
+                    logger.warning(&#34;Discarding corrupt remote include cache entry for %s&#34;, url)
+                    discard_cached(self.base_path, url)
+
         try:
             http = urllib3.PoolManager(ca_certs=certifi.where())
-            response = http.request(&#34;GET&#34;, url, timeout=urllib3.Timeout(connect=10, read=30))
+            retry = urllib3.util.Retry(
+                total=3,
+                connect=3,
+                read=3,
+                status=3,
+                backoff_factor=0.25,
+                status_forcelist=(500, 502, 503, 504),
+                allowed_methods=frozenset({&#34;GET&#34;}),
+                raise_on_status=False,
+            )
+            response = http.request(
+                &#34;GET&#34;,
+                url,
+                timeout=urllib3.Timeout(connect=10, read=30),
+                retries=retry,
+                preload_content=False,
+            )
+            try:
+                content_length = response.headers.get(&#34;Content-Length&#34;)
+                try:
+                    declared_size = int(content_length) if content_length is not None else None
+                except (TypeError, ValueError):
+                    declared_size = None
+                if declared_size is not None and declared_size &gt; MAX_REMOTE_INCLUDE_BYTES:
+                    raise GitlabRunnerError(
+                        f&#34;Remote include {url!r} exceeds the {MAX_REMOTE_INCLUDE_BYTES}-byte size limit&#34;
+                    )
+                data = response.read(MAX_REMOTE_INCLUDE_BYTES + 1)
+            finally:
+                response.release_conn()
         except urllib3.exceptions.HTTPError as exc:
             raise GitlabRunnerError(f&#34;Failed to fetch remote include {url!r}: {exc}&#34;) from exc
 
         if response.status != 200:
             raise GitlabRunnerError(f&#34;Remote include {url!r} returned HTTP {response.status}&#34;)
 
+        if len(data) &gt; MAX_REMOTE_INCLUDE_BYTES:
+            raise GitlabRunnerError(f&#34;Remote include {url!r} exceeds the {MAX_REMOTE_INCLUDE_BYTES}-byte size limit&#34;)
+
         try:
-            return self.yaml.load(io.BytesIO(response.data)) or {}
+            document = self._load_yaml_documents(io.BytesIO(data), url)
         except Exception as exc:
             raise GitlabRunnerError(f&#34;Failed to parse YAML from remote include {url!r}: {exc}&#34;) from exc
+        if not self.no_include_cache:
+            write_cached(self.base_path, url, data)
+        return document
 
-    def _load_yaml_file(self, file_path: Path) -&gt; dict[str, Any]:
+    def _resolve_references(self, config: dict[str, Any]) -&gt; dict[str, Any]:
+        &#34;&#34;&#34;Resolve nested ``!reference`` nodes against the fully merged config.&#34;&#34;&#34;
+        root = copy.deepcopy(config)
+
+        def lookup(reference: Reference) -&gt; Any:
+            current: Any = root
+            for key in reference.path:
+                try:
+                    current = current[key]
+                except (KeyError, IndexError, TypeError) as exc:
+                    rendered = &#34;, &#34;.join(repr(part) for part in reference.path)
+                    raise GitlabRunnerError(f&#34;!reference [{rendered}] points to a missing value&#34;) from exc
+            return copy.deepcopy(current)
+
+        def resolve(value: Any, chain: tuple[tuple[str | int, ...], ...], depth: int) -&gt; Any:
+            if depth &gt; MAX_REFERENCE_DEPTH:
+                raise GitlabRunnerError(f&#34;!reference nesting exceeds the depth limit of {MAX_REFERENCE_DEPTH}&#34;)
+            if isinstance(value, Reference):
+                if value.path in chain:
+                    cycle = &#34; -&gt; &#34;.join(&#34;[&#34; + &#34;, &#34;.join(map(str, path)) + &#34;]&#34; for path in (*chain, value.path))
+                    raise GitlabRunnerError(f&#34;Circular !reference detected: {cycle}&#34;)
+                return resolve(lookup(value), (*chain, value.path), depth + 1)
+            if isinstance(value, list):
+                result: list[Any] = []
+                for item in value:
+                    resolved = resolve(item, chain, depth)
+                    if isinstance(item, Reference) and isinstance(resolved, list):
+                        result.extend(resolved)
+                    else:
+                        result.append(resolved)
+                return result
+            if isinstance(value, dict):
+                return {key: resolve(item, chain, depth) for key, item in value.items()}
+            return value
+
+        resolved = resolve(root, (), 0)
+        if not isinstance(resolved, dict):
+            raise GitlabRunnerError(&#34;Resolved pipeline configuration must be a mapping&#34;)
+        return resolved
+
+    def _load_yaml_file(self, file_path: Path) -&gt; ConfigDocument:
         &#34;&#34;&#34;
         Load a single YAML file.
 
@@ -156,12 +307,45 @@ el.replaceWith(d);
         &#34;&#34;&#34;
         try:
             with open(file_path, encoding=&#34;utf-8&#34;) as f:
-                return self.yaml.load(f) or {}
+                return self._load_yaml_documents(f, str(file_path))
         except Exception as e:
             raise GitlabRunnerError(f&#34;Failed to load YAML file {file_path}: {e}&#34;) from e
 
+    def _load_yaml_documents(self, stream: Any, source: str) -&gt; ConfigDocument:
+        &#34;&#34;&#34;Load one GitLab config source, preserving optional ``spec:`` metadata.&#34;&#34;&#34;
+        documents = list(self.yaml.load_all(stream))
+        documents = [{} if doc is None else doc for doc in documents]
+
+        if not documents:
+            return ConfigDocument(body={}, source=source)
+        if not all(isinstance(doc, dict) for doc in documents):
+            raise GitlabRunnerError(f&#34;{source}: each YAML document must be a mapping&#34;)
+
+        if len(documents) == 1:
+            return ConfigDocument(body=documents[0], source=source)
+        if len(documents) != 2:
+            raise GitlabRunnerError(f&#34;{source}: expected at most two YAML documents: a spec header and a pipeline body&#34;)
+
+        header = documents[0]
+        body = documents[1]
+        if set(header) - {&#34;spec&#34;}:
+            raise GitlabRunnerError(f&#34;{source}: the first YAML document may only contain a spec: header&#34;)
+
+        spec = header.get(&#34;spec&#34;, {})
+        if spec in (None, {}):
+            spec = {}
+        if not isinstance(spec, dict):
+            raise GitlabRunnerError(f&#34;{source}: spec must be a mapping&#34;)
+
+        return ConfigDocument(
+            body=body,
+            source=source,
+            spec=spec,
+            inputs=parse_input_definitions(spec, source),
+        )
+
     def _process_includes(
-        self, config: dict[str, Any], base_dir: Path, seen_files: set[Path] | None = None
+        self, config: dict[str, Any], base_dir: Path, seen_includes: set[str] | None = None
     ) -&gt; dict[str, Any]:
         &#34;&#34;&#34;
         Recursively process &#39;include&#39; directives from a GitLab-style YAML config.
@@ -169,12 +353,12 @@ el.replaceWith(d);
         Args:
             config: The configuration dictionary to process.
             base_dir: The base path to resolve relative includes.
-            seen_files: Tracks already-included files to avoid infinite recursion.
+            seen_includes: Tracks already-processed include signatures to avoid recursion.
 
         Returns:
             The merged configuration.
         &#34;&#34;&#34;
-        seen_files = seen_files or set()
+        seen_includes = seen_includes or set()
 
         config = copy.deepcopy(config)
         includes = config.pop(&#34;include&#34;, [])
@@ -183,17 +367,17 @@ el.replaceWith(d);
 
         merged_config: dict[str, Any] = {}
 
-        # Sentinel prefix for remote URLs stored in the seen_files path set
-        _REMOTE_SENTINEL = &#34;__remote__:&#34;
-
         for include in includes:
             remote_url: str | None = None
             include_path: Path | None = None
 
             if isinstance(include, str):
-                include_path = (base_dir / include).resolve()
+                if is_remote_url(include):
+                    remote_url = include
+                else:
+                    include_path = resolve_local_include(self.base_path, base_dir, include)
             elif isinstance(include, dict) and &#34;local&#34; in include:
-                include_path = (base_dir / include[&#34;local&#34;]).resolve()
+                include_path = resolve_local_include(self.base_path, base_dir, include[&#34;local&#34;])
             elif isinstance(include, dict) and (&#34;remote&#34; in include or &#34;url&#34; in include):
                 remote_url = include.get(&#34;remote&#34;) or include.get(&#34;url&#34;)
             elif isinstance(include, dict) and &#34;component&#34; in include:
@@ -213,28 +397,31 @@ el.replaceWith(d);
                 continue
 
             if remote_url is not None:
-                sentinel = Path(_REMOTE_SENTINEL + remote_url)
-                if sentinel in seen_files:
+                raw_signature = self._include_signature(&#34;remote&#34;, remote_url, self._raw_include_inputs(include))
+                if raw_signature in seen_includes:
                     continue
-                seen_files.add(sentinel)
-                included_config = self._fetch_remote_yaml(remote_url)
-                included_config = self._process_includes(included_config, base_dir, seen_files)
+                seen_includes.add(raw_signature)
+                included_doc = self._fetch_remote_yaml(remote_url)
+                resolved_inputs = self._resolve_include_inputs(included_doc, include)
+                included_body = interpolate_inputs(included_doc.body, resolved_inputs, included_doc.source)
+                included_config = self._process_includes(included_body, base_dir, seen_includes)
                 merged_config = self._merge_configs(merged_config, included_config)
                 continue
 
             if include_path is None:
                 raise GitlabRunnerError(&#34;include_path is None&#34;)
-            if include_path in seen_files:
-                continue  # Skip already processed files to prevent recursion
-
-            seen_files.add(include_path)
-            included_config = self._load_yaml_file(include_path)
-            included_config = self._process_includes(included_config, include_path.parent, seen_files)
+            included_doc = self._load_yaml_file(include_path)
+            resolved_inputs = self._resolve_include_inputs(included_doc, include)
+            signature = self._include_signature(&#34;local&#34;, str(include_path), resolved_inputs)
+            if signature in seen_includes:
+                continue  # Skip identical include expansions to prevent recursion
+            seen_includes.add(signature)
+            included_body = interpolate_inputs(included_doc.body, resolved_inputs, included_doc.source)
+            included_config = self._process_includes(included_body, include_path.parent, seen_includes)
             merged_config = self._merge_configs(merged_config, included_config)
 
         # The current config overrides any previously merged includes
-        merged_config = self._merge_configs(merged_config, config)
-        return merged_config
+        return self._merge_configs(merged_config, config)
 
     def collect_include_paths(self, config_path: Path | None = None) -&gt; set[Path]:
         &#34;&#34;&#34;Return the set of all local files transitively included by *config_path*.
@@ -258,7 +445,7 @@ el.replaceWith(d);
     def _collect_local_includes(self, file_path: Path, seen: set[Path]) -&gt; None:
         &#34;&#34;&#34;Recursively collect local include paths into *seen*.&#34;&#34;&#34;
         try:
-            raw = self._load_yaml_file(file_path)
+            raw = self._load_yaml_file(file_path).body
         except Exception:
             return
 
@@ -268,10 +455,10 @@ el.replaceWith(d);
 
         for include in includes:
             candidate: Path | None = None
-            if isinstance(include, str):
-                candidate = (file_path.parent / include).resolve()
+            if isinstance(include, str) and not is_remote_url(include):
+                candidate = resolve_local_include(self.base_path, file_path.parent, include)
             elif isinstance(include, dict) and &#34;local&#34; in include:
-                candidate = (file_path.parent / include[&#34;local&#34;]).resolve()
+                candidate = resolve_local_include(self.base_path, file_path.parent, include[&#34;local&#34;])
 
             if candidate is not None and candidate not in seen and candidate.exists():
                 seen.add(candidate)
@@ -294,11 +481,46 @@ el.replaceWith(d);
                 result[key] = self._merge_configs(result[key], value)
             else:
                 result[key] = value
-        return result</code></pre>
+        return result
+
+    def _resolve_include_inputs(self, included_doc: ConfigDocument, include: Any) -&gt; dict[str, str]:
+        provided = include.get(&#34;inputs&#34;) if isinstance(include, dict) else None
+        if provided is None:
+            provided = {}
+        return resolve_inputs(included_doc.inputs, provided, included_doc.source)
+
+    def _resolve_root_inputs(
+        self,
+        config_doc: ConfigDocument,
+        input_values: dict[str, Any] | None,
+        prompt_missing_inputs: bool,
+    ) -&gt; dict[str, str]:
+        provided = dict(input_values or {})
+        if prompt_missing_inputs:
+            for name, definition in config_doc.inputs.items():
+                if name in provided or definition.default is not None:
+                    continue
+                prompt = f&#34;Input {name}&#34;
+                if definition.description:
+                    prompt += f&#34; ({definition.description})&#34;
+                provided[name] = input(f&#34;{prompt}: &#34;)
+        return resolve_inputs(config_doc.inputs, provided, config_doc.source)
+
+    @staticmethod
+    def _include_signature(kind: str, location: str, inputs: dict[str, str]) -&gt; str:
+        input_part = &#34;,&#34;.join(f&#34;{key}={value!r}&#34; for key, value in sorted(inputs.items()))
+        return f&#34;{kind}:{location}:{input_part}&#34;
+
+    @staticmethod
+    def _raw_include_inputs(include: Any) -&gt; dict[str, str]:
+        if not isinstance(include, dict) or not isinstance(include.get(&#34;inputs&#34;), dict):
+            return {}
+        return {str(key): repr(value) for key, value in include[&#34;inputs&#34;].items()}</code></pre>
 </details>
 <div class="desc"><p>Loads and processes GitLab CI configuration files.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>base_path</code></strong></dt>
 <dd>The base path for resolving configuration files.</dd>
 <dt><strong><code>yaml</code></strong></dt>
@@ -336,13 +558,15 @@ el.replaceWith(d);
 <div class="desc"><p>Return the set of all local files transitively included by <em>config_path</em>.</p>
 <p>The config_path itself is NOT included in the returned set.
 Remote includes are not returned.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>config_path</code></strong></dt>
 <dd>Path to the root configuration file.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>Set of resolved absolute Paths for all local includes.</p></div>
+<p>Returns
+-----=
+Set of resolved absolute Paths for all local includes.</p></div>
 </dd>
 <dt id="bitrab.config.loader.ConfigurationLoader.load_config"><code class="name flex">
 <span>def <span class="ident">load_config</span></span>(<span>self, config_path: Path | None = None) ‑> dict[str, typing.Any]</span>
@@ -356,10 +580,12 @@ Remote includes are not returned.</p>
     &#34;&#34;&#34;
     Load the main configuration file and process includes.
 
-    When *config_path* is not supplied (or equals the default
-    ``.gitlab-ci.yml``), the loader first checks whether a
-    ``.bitrab-ci.yml`` file exists in the same directory.  If both files
-    are present a warning is printed and ``.bitrab-ci.yml`` is used.
+    When *config_path* is not supplied the loader searches three locations
+    in priority order and warns when more than one candidate exists:
+
+    1. ``.bitrab/.bitrab-ci.yml``  — project-local bitrab config folder
+    2. ``.bitrab-ci.yml``          — root-level bitrab override
+    3. ``.gitlab-ci.yml``          — standard GitLab CI file (fallback)
 
     Args:
         config_path: Path to the configuration file.
@@ -368,51 +594,99 @@ Remote includes are not returned.</p>
         The loaded and processed configuration.
 
     Raises:
-        GitLabCIError: If the configuration file is not found or fails to load.
+        GitlabRunnerError: If the configuration file is not found or fails to load.
     &#34;&#34;&#34;
-    import warnings
+    return self.load_config_with_inputs(config_path=config_path)</code></pre>
+</details>
+<div class="desc"><p>Load the main configuration file and process includes.</p>
+<p>When <em>config_path</em> is not supplied the loader searches three locations
+in priority order and warns when more than one candidate exists:</p>
+<ol>
+<li><code>.bitrab/.bitrab-ci.yml</code>
+— project-local bitrab config folder</li>
+<li><code>.bitrab-ci.yml</code>
+— root-level bitrab override</li>
+<li><code>.gitlab-ci.yml</code>
+— standard GitLab CI file (fallback)</li>
+</ol>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>config_path</code></strong></dt>
+<dd>Path to the configuration file.</dd>
+</dl>
+<p>Returns
+-----=
+The loaded and processed configuration.</p>
+<dl>
+<dt>Raises</dt>
+<dt>-----=</dt>
+<dt><code>GitlabRunnerError</code></dt>
+<dd>If the configuration file is not found or fails to load.</dd>
+</dl></div>
+</dd>
+<dt id="bitrab.config.loader.ConfigurationLoader.load_config_with_inputs"><code class="name flex">
+<span>def <span class="ident">load_config_with_inputs</span></span>(<span>self,<br>config_path: Path | None = None,<br>input_values: dict[str, Any] | None = None,<br>prompt_missing_inputs: bool = False) ‑> dict[str, typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def load_config_with_inputs(
+    self,
+    config_path: Path | None = None,
+    input_values: dict[str, Any] | None = None,
+    prompt_missing_inputs: bool = False,
+) -&gt; dict[str, Any]:
+    &#34;&#34;&#34;
+    Load the main configuration file with optional root pipeline inputs.
 
-    default_gitlab = self.base_path / &#34;.gitlab-ci.yml&#34;
-    default_bitrab = self.base_path / &#34;.bitrab-ci.yml&#34;
-
+    Root inputs are compile-time values from the root ``spec:inputs`` header.
+    They are resolved and interpolated before includes are processed so they
+    can affect include inputs, job names, stages, scripts, and variables.
+    &#34;&#34;&#34;
     if config_path is None:
-        # Auto-detect: prefer .bitrab-ci.yml when available
-        if default_bitrab.exists():
-            if default_gitlab.exists():
-                warnings.warn(
-                    &#34;Both .bitrab-ci.yml and .gitlab-ci.yml exist. Using .bitrab-ci.yml — remove .gitlab-ci.yml or pass -c .gitlab-ci.yml explicitly to suppress this warning.&#34;,
-                    stacklevel=2,
-                )
-            config_path = default_bitrab
-        else:
-            config_path = default_gitlab
+        config_path = _resolve_config_auto(self.base_path)
 
     if not config_path.exists():
         raise GitlabRunnerError(f&#34;Configuration file not found: {config_path}&#34;)
 
-    config = self._load_yaml_file(config_path)
+    config_doc = self._load_yaml_file(config_path)
+    resolved_inputs = self._resolve_root_inputs(config_doc, input_values, prompt_missing_inputs)
+    self.last_resolved_root_inputs = resolved_inputs
+    config = interpolate_inputs(config_doc.body, resolved_inputs, config_doc.source)
     config = self._process_includes(config, config_path.parent)
-
-    return config</code></pre>
+    return self._resolve_references(config)</code></pre>
 </details>
-<div class="desc"><p>Load the main configuration file and process includes.</p>
-<p>When <em>config_path</em> is not supplied (or equals the default
-<code>.gitlab-ci.yml</code>), the loader first checks whether a
-<code>.bitrab-ci.yml</code> file exists in the same directory.
-If both files
-are present a warning is printed and <code>.bitrab-ci.yml</code> is used.</p>
-<h2 id="args">Args</h2>
-<dl>
-<dt><strong><code>config_path</code></strong></dt>
-<dd>Path to the configuration file.</dd>
+<div class="desc"><p>Load the main configuration file with optional root pipeline inputs.</p>
+<p>Root inputs are compile-time values from the root <code>spec:inputs</code> header.
+They are resolved and interpolated before includes are processed so they
+can affect include inputs, job names, stages, scripts, and variables.</p></div>
+</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>The loaded and processed configuration.</p>
-<h2 id="raises">Raises</h2>
+</dd>
+<dt id="bitrab.config.loader.Reference"><code class="flex name class">
+<span>class <span class="ident">Reference</span></span>
+<span>(</span><span>path: tuple[str | int, ...])</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@dataclass(frozen=True)
+class Reference:
+    &#34;&#34;&#34;Unresolved GitLab ``!reference`` path produced by the YAML constructor.&#34;&#34;&#34;
+
+    path: tuple[str | int, ...]</code></pre>
+</details>
+<div class="desc"><p>Unresolved GitLab <code>!reference</code> path produced by the YAML constructor.</p></div>
+<h3>Instance variables</h3>
 <dl>
-<dt><code>GitLabCIError</code></dt>
-<dd>If the configuration file is not found or fails to load.</dd>
-</dl></div>
+<dt id="bitrab.config.loader.Reference.path"><code class="name">var <span class="ident">path</span> : tuple[str | int, ...]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 </dl>
 </dd>
@@ -432,10 +706,26 @@ are present a warning is printed and <code>.bitrab-ci.yml</code> is used.</p>
 <li><h3><a href="#header-classes">Classes</a></h3>
 <ul>
 <li>
+<h4><code><a title="bitrab.config.loader.ConfigDocument" href="#bitrab.config.loader.ConfigDocument">ConfigDocument</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.config.loader.ConfigDocument.body" href="#bitrab.config.loader.ConfigDocument.body">body</a></code></li>
+<li><code><a title="bitrab.config.loader.ConfigDocument.inputs" href="#bitrab.config.loader.ConfigDocument.inputs">inputs</a></code></li>
+<li><code><a title="bitrab.config.loader.ConfigDocument.source" href="#bitrab.config.loader.ConfigDocument.source">source</a></code></li>
+<li><code><a title="bitrab.config.loader.ConfigDocument.spec" href="#bitrab.config.loader.ConfigDocument.spec">spec</a></code></li>
+</ul>
+</li>
+<li>
 <h4><code><a title="bitrab.config.loader.ConfigurationLoader" href="#bitrab.config.loader.ConfigurationLoader">ConfigurationLoader</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.config.loader.ConfigurationLoader.collect_include_paths" href="#bitrab.config.loader.ConfigurationLoader.collect_include_paths">collect_include_paths</a></code></li>
 <li><code><a title="bitrab.config.loader.ConfigurationLoader.load_config" href="#bitrab.config.loader.ConfigurationLoader.load_config">load_config</a></code></li>
+<li><code><a title="bitrab.config.loader.ConfigurationLoader.load_config_with_inputs" href="#bitrab.config.loader.ConfigurationLoader.load_config_with_inputs">load_config_with_inputs</a></code></li>
+</ul>
+</li>
+<li>
+<h4><code><a title="bitrab.config.loader.Reference" href="#bitrab.config.loader.Reference">Reference</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.config.loader.Reference.path" href="#bitrab.config.loader.Reference.path">path</a></code></li>
 </ul>
 </li>
 </ul>

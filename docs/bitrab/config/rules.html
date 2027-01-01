@@ -44,15 +44,40 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
-<dt id="bitrab.config.rules.evaluate_rules"><code class="name flex">
-<span>def <span class="ident">evaluate_rules</span></span>(<span>job: JobConfig, env: dict[str, str], project_dir: Path | None = None) ‑> None</span>
+<dt id="bitrab.config.rules.evaluate_exists"><code class="name flex">
+<span>def <span class="ident">evaluate_exists</span></span>(<span>patterns: list[str], project_dir: Path | None) ‑> bool</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def evaluate_rules(job: JobConfig, env: dict[str, str], project_dir: Path | None = None) -&gt; None:
+<pre><code class="python">def evaluate_exists(patterns: list[str], project_dir: Path | None) -&gt; bool:
+    &#34;&#34;&#34;Return True if at least one pattern matches an existing file under project_dir.&#34;&#34;&#34;
+    base = project_dir or Path(&#34;.&#34;)
+    for pattern in patterns:
+        # glob.glob handles wildcards; also do a plain exists check for literal paths
+        matches = glob.glob(str(base / pattern), recursive=True)
+        if matches:
+            return True
+    return False</code></pre>
+</details>
+<div class="desc"><p>Return True if at least one pattern matches an existing file under project_dir.</p></div>
+</dd>
+<dt id="bitrab.config.rules.evaluate_rules"><code class="name flex">
+<span>def <span class="ident">evaluate_rules</span></span>(<span>job: JobConfig,<br>env: dict[str, str],<br>project_dir: Path | None = None,<br>change_resolver: ChangeResolver | None = None) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def evaluate_rules(
+    job: JobConfig,
+    env: dict[str, str],
+    project_dir: Path | None = None,
+    change_resolver: ChangeResolver | None = None,
+) -&gt; None:
     &#34;&#34;&#34;
     Evaluate rules for a job and update its configuration accordingly.
 
@@ -60,21 +85,24 @@ el.replaceWith(d);
     determines the job&#39;s &#39;when&#39;, &#39;allow_failure&#39;, &#39;variables&#39;, and &#39;needs&#39;.
     If no rule matches, the job&#39;s &#39;when&#39; is set to &#39;never&#39;.
 
-    If no rules are present, the job&#39;s existing &#39;when&#39; is preserved.
+    If no rules are present, the job&#39;s existing &#39;when&#39; is preserved unless its
+    ``only:`` / ``except:`` ref filters exclude it.
     &#34;&#34;&#34;
     if not job.rules:
+        if not refs_allow(job.only_refs, job.except_refs, env):
+            job.when = &#34;never&#34;
         return
 
     matched_rule = None
     for rule in job.rules:
-        if _rule_matches(rule, env, project_dir):
+        if rule_matches(rule, env, project_dir, change_resolver):
             matched_rule = rule
             break
 
     if matched_rule:
-        # If rule matches, it provides attributes.
-        # If &#39;when&#39; is not specified in the rule, it defaults to &#39;on_success&#39; (GitLab behavior)
-        job.when = matched_rule.when if matched_rule.when is not None else &#34;on_success&#34;
+        # A rule without its own &#39;when&#39; keeps the job-level one, so a manual job stays manual.
+        if matched_rule.when is not None:
+            job.when = matched_rule.when
 
         if matched_rule.allow_failure is not None:
             job.allow_failure = matched_rule.allow_failure
@@ -84,6 +112,7 @@ el.replaceWith(d);
 
         if matched_rule.needs is not None:
             job.needs = matched_rule.needs
+            job.needs_without_artifacts = matched_rule.needs_without_artifacts
     else:
         # If no rule matches, the job is excluded
         job.when = &#34;never&#34;</code></pre>
@@ -92,7 +121,44 @@ el.replaceWith(d);
 <p>If rules are present, they are evaluated in order. The first matching rule
 determines the job's 'when', 'allow_failure', 'variables', and 'needs'.
 If no rule matches, the job's 'when' is set to 'never'.</p>
-<p>If no rules are present, the job's existing 'when' is preserved.</p></div>
+<p>If no rules are present, the job's existing 'when' is preserved unless its
+<code>only:</code> / <code>except:</code> ref filters exclude it.</p></div>
+</dd>
+<dt id="bitrab.config.rules.rule_matches"><code class="name flex">
+<span>def <span class="ident">rule_matches</span></span>(<span>rule: RuleConfig,<br>env: dict[str, str],<br>project_dir: Path | None = None,<br>change_resolver: ChangeResolver | None = None) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def rule_matches(
+    rule: RuleConfig,
+    env: dict[str, str],
+    project_dir: Path | None = None,
+    change_resolver: ChangeResolver | None = None,
+) -&gt; bool:
+    &#34;&#34;&#34;Check if a single rule matches the current environment.
+
+    Every declared condition must pass (AND semantics).
+    &#34;&#34;&#34;
+    if rule.if_expr is not None:
+        if not evaluate_expression(rule.if_expr, env):
+            return False
+
+    if rule.exists is not None:
+        if not evaluate_exists(rule.exists, project_dir):
+            return False
+
+    if rule.changes is not None:
+        resolver = change_resolver or ChangeResolver(project_dir or Path(&#34;.&#34;))
+        if not changes_match(rule.changes, resolver.resolve(rule.compare_to)):
+            return False
+
+    return True</code></pre>
+</details>
+<div class="desc"><p>Check if a single rule matches the current environment.</p>
+<p>Every declared condition must pass (AND semantics).</p></div>
 </dd>
 </dl>
 </section>
@@ -111,7 +177,9 @@ If no rule matches, the job's 'when' is set to 'never'.</p>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.config.rules.evaluate_exists" href="#bitrab.config.rules.evaluate_exists">evaluate_exists</a></code></li>
 <li><code><a title="bitrab.config.rules.evaluate_rules" href="#bitrab.config.rules.evaluate_rules">evaluate_rules</a></code></li>
+<li><code><a title="bitrab.config.rules.rule_matches" href="#bitrab.config.rules.rule_matches">rule_matches</a></code></li>
 </ul>
 </li>
 </ul>

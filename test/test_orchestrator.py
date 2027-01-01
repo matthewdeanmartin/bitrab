@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from queue import SimpleQueue
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -97,24 +96,6 @@ class TestRunSingleJobQueued:
         while not q.empty():
             items.append(q.get_nowait())
         assert items[-1] == ("my-job", None)
-
-    def test_records_worker_pid(self, tmp_path):
-        q = SimpleQueue()
-        executor = make_executor(tmp_path)
-        executor.build_context = MagicMock(return_value=MagicMock())
-        executor.execute_job = MagicMock()
-        executor.job_history = []
-
-        worker_pids: dict = {}
-        job = make_job()
-        job_dir = tmp_path / "job"
-        job_dir.mkdir()
-
-        run_single_job_queued(job, executor, job_dir, output_queue=q, worker_pids=worker_pids)
-
-        import os
-
-        assert worker_pids["my-job"] == os.getpid()
 
     def test_sentinel_sent_even_on_execute_error(self, tmp_path):
         q = SimpleQueue()
@@ -236,12 +217,6 @@ class TestCIFileCallbacks:
         assert "build" in out
         assert "2" in out
 
-    def test_on_stage_start_resets_log_paths(self, tmp_path):
-        cb = CIFileCallbacks()
-        cb.log_paths = {"stale": tmp_path / "stale.log"}
-        cb.on_stage_start("build", [])
-        assert cb.log_paths == {}
-
     def test_on_stage_skip_prints_stage_name(self, capsys):
         cb = CIFileCallbacks()
         cb.on_stage_skip("deploy")
@@ -252,39 +227,25 @@ class TestCIFileCallbacks:
         cb.on_job_start(make_job("my-job"))
         assert "my-job" in capsys.readouterr().out
 
-    def test_on_stage_complete_prints_success_marker(self, capsys, tmp_path):
+    def test_job_log_is_printed_when_the_job_ends(self, capsys, tmp_path):
         cb = CIFileCallbacks()
-        job = make_job("j1")
-        cb.current_stage_jobs = [job]
         log = tmp_path / "j1.log"
         log.write_text("some output", encoding="utf-8")
         cb.log_paths = {"j1": log}
-
-        cb.on_stage_complete("test", [self.make_outcome("j1", success=True)])
+        cb.on_job_complete(self.make_outcome("j1", success=True))
         out = capsys.readouterr().out
-        assert "j1" in out
+        assert "✅ Job: j1" in out
         assert "some output" in out
 
-    def test_on_stage_complete_prints_failure_marker(self, capsys, tmp_path):
-        cb = CIFileCallbacks()
-        job = make_job("j1")
-        cb.current_stage_jobs = [job]
-        log = tmp_path / "j1.log"
-        log.write_text("error here", encoding="utf-8")
-        cb.log_paths = {"j1": log}
-
-        cb.on_stage_complete("test", [self.make_outcome("j1", success=False)])
+    def test_job_without_a_log(self, capsys):
+        CIFileCallbacks().on_job_complete(self.make_outcome("j1", success=False))
         out = capsys.readouterr().out
-        assert "j1" in out
-        assert "Stopping pipeline" in out
+        assert "❌ Job: j1" in out
+        assert "no output" in out
 
-    def test_on_stage_complete_no_log_file(self, capsys):
-        cb = CIFileCallbacks()
-        cb.current_stage_jobs = [make_job("j1")]
-        cb.log_paths = {}
-
-        cb.on_stage_complete("test", [self.make_outcome("j1", success=True)])
-        assert "no output" in capsys.readouterr().out
+    def test_failed_stage_is_reported(self, capsys):
+        CIFileCallbacks().on_stage_complete("test", [self.make_outcome("j1", success=False)])
+        assert "Failures in stage: test" in capsys.readouterr().out
 
     def test_make_output_writer_creates_file(self, tmp_path):
         cb = CIFileCallbacks()
@@ -353,12 +314,6 @@ class TestTUIOrchestratorControl:
         orch.reset()
         assert orch.is_running() is True
 
-    def test_reset_clears_worker_pids(self, tmp_path):
-        orch = make_orchestrator(tmp_path)
-        orch.worker_pids = {"job-a": 12345}
-        orch.reset()
-        assert orch.worker_pids == {}
-
     def test_event_collector_none_before_run(self, tmp_path):
         orch = make_orchestrator(tmp_path)
         assert orch.event_collector is None
@@ -379,41 +334,3 @@ class TestTUIOrchestratorControl:
         executor = make_executor(tmp_path)
         orch = TUIOrchestrator(job_executor=executor, maximum_degree_of_parallelism=-5)
         assert orch.maximum_degree_of_parallelism == 1
-
-    def test_cancel_job_noop_when_pid_unknown(self, tmp_path):
-        orch = make_orchestrator(tmp_path)
-        orch.cancel_job("nonexistent-job")  # must not raise
-
-    @pytest.mark.skipif(sys.platform != "win32", reason="Windows-specific kill path")
-    def test_cancel_job_calls_taskkill_on_windows(self, tmp_path):
-        orch = make_orchestrator(tmp_path)
-        orch.worker_pids = {"j1": 99999}
-        with patch("subprocess.run") as mock_run:
-            orch.cancel_job("j1")
-        args = mock_run.call_args[0][0]
-        assert "taskkill" in args
-        assert "99999" in args
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="Unix-specific kill path")
-    def test_cancel_job_sends_sigterm_on_unix(self, tmp_path):
-        import signal as _signal
-
-        orch = make_orchestrator(tmp_path)
-        orch.worker_pids = {"j1": 99999}
-        with patch("os.kill") as mock_kill:
-            orch.cancel_job("j1")
-        mock_kill.assert_called_once_with(99999, _signal.SIGTERM)
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="Unix kill path")
-    def test_cancel_job_ignores_process_lookup_error(self, tmp_path):
-        orch = make_orchestrator(tmp_path)
-        orch.worker_pids = {"j1": 99999}
-        with patch("os.kill", side_effect=ProcessLookupError):
-            orch.cancel_job("j1")  # must not raise
-
-    @pytest.mark.skipif(sys.platform == "win32", reason="Unix kill path")
-    def test_cancel_job_ignores_permission_error(self, tmp_path):
-        orch = make_orchestrator(tmp_path)
-        orch.worker_pids = {"j1": 99999}
-        with patch("os.kill", side_effect=PermissionError):
-            orch.cancel_job("j1")  # must not raise

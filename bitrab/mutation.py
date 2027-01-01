@@ -80,9 +80,13 @@ class ParallelBackendConfig:
             - ``"process"``: uses ``ProcessPoolExecutor`` (full isolation, GIL-free).
             - ``"thread"``: uses ``ThreadPoolExecutor`` (lighter weight, shared memory,
               but subject to the GIL for CPU-bound work).
+        dag_batches: Run ``needs:`` pipelines in batches, each waiting for the
+            one before, as releases up to 0.5 did.  For pipelines that turn out
+            to rely on an order they do not declare.
     """
 
     backend: str = "process"  # "process" | "thread"
+    dag_batches: bool = False
 
     def __post_init__(self) -> None:
         if self.backend not in ("process", "thread"):
@@ -160,7 +164,8 @@ def load_parallel_config(project_dir: Path) -> ParallelBackendConfig:
     if bitrab_section is None:
         return ParallelBackendConfig()
     backend = str(bitrab_section.get("parallel_backend", "process")).lower()
-    return ParallelBackendConfig(backend=backend)
+    dag_batches = str(bitrab_section.get("dag_scheduler", "ready")).lower() == "batch"
+    return ParallelBackendConfig(backend=backend, dag_batches=dag_batches)
 
 
 def load_worktree_config(project_dir: Path) -> WorktreeConfig:

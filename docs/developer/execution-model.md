@@ -85,7 +85,7 @@ Key behavior:
 
 - jobs with explicit `needs:` depend only on those jobs
 - jobs without `needs:` depend on all prior-stage jobs
-- ready jobs are executed in batches
+- each ready job starts as soon as a worker is free; jobs that become ready together start in pipeline order
 - `when:` is applied when jobs become ready
 - failed dependencies prevent `on_success` jobs from running
 

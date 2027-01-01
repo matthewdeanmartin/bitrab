@@ -36,32 +36,6 @@ test_job:
     assert (tmp_path / "tested.txt").exists()
 
 
-def test_needs_empty_list_falls_back_to_stages(tmp_path):
-    """Jobs with needs: [] (empty) have no dependencies and can run immediately."""
-    config_content = """\
-stages:
-  - build
-  - test
-
-build_job:
-  stage: build
-  needs: []
-  script:
-    - echo "built" > built.txt
-
-test_job:
-  stage: test
-  script:
-    - echo "tested" > tested.txt
-"""
-    (tmp_path / ".gitlab-ci.yml").write_text(config_content)
-    runner = LocalGitLabRunner(tmp_path)
-    runner.run_pipeline(maximum_degree_of_parallelism=1)
-
-    assert (tmp_path / "built.txt").exists()
-    assert (tmp_path / "tested.txt").exists()
-
-
 def test_no_needs_uses_stage_execution(tmp_path):
     """When no job declares needs:, stage-based execution is used (unchanged)."""
     config_content = """\

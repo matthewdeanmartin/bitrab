@@ -49,6 +49,7 @@ def evaluate_rules(
 
         if matched_rule.needs is not None:
             job.needs = matched_rule.needs
+            job.needs_without_artifacts = matched_rule.needs_without_artifacts
     else:
         # If no rule matches, the job is excluded
         job.when = "never"

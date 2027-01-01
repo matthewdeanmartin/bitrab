@@ -64,6 +64,64 @@ whitelist = [
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.mutation.is_whitelisted"><code class="name flex">
+<span>def <span class="ident">is_whitelisted</span></span>(<span>rel_path: str, patterns: list[str]) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def is_whitelisted(rel_path: str, patterns: list[str]) -&gt; bool:
+    &#34;&#34;&#34;Return True if *rel_path* matches any whitelist glob pattern.&#34;&#34;&#34;
+    # Normalise to forward-slash for consistent matching on all platforms
+    norm = rel_path.replace(os.sep, &#34;/&#34;)
+    for pattern in patterns:
+        if fnmatch.fnmatch(norm, pattern):
+            return True
+        # Also match the path as a prefix so &#34;dir/**&#34; catches &#34;dir/sub/file&#34;
+        # by checking each component prefix.
+        # fnmatch handles &#34;**&#34; via a simple hack: replace it with &#34;*&#34; for a
+        # first-pass check, then fall through to an exact prefix test.
+        #
+        # For patterns like &#34;.bitrab/**&#34;, we also check if the path starts
+        # with the prefix before &#34;/**&#34;.
+        if &#34;**&#34; in pattern:
+            prefix = pattern.split(&#34;/**&#34;)[0]
+            if norm == prefix or norm.startswith(prefix + &#34;/&#34;):
+                return True
+    return False</code></pre>
+</details>
+<div class="desc"><p>Return True if <em>rel_path</em> matches any whitelist glob pattern.</p></div>
+</dd>
+<dt id="bitrab.mutation.load_bitrab_section"><code class="name flex">
+<span>def <span class="ident">load_bitrab_section</span></span>(<span>project_dir: Path) ‑> dict[str, typing.Any] | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def load_bitrab_section(project_dir: Path) -&gt; dict[str, Any] | None:
+    &#34;&#34;&#34;Return ``[tool.bitrab]`` from ``pyproject.toml`` or None if missing.
+
+    Centralises the ``data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})`` navigation that
+    every ``load_*_config`` previously repeated.  Returning None lets callers
+    fall back to their own dataclass defaults without re-checking existence.
+    &#34;&#34;&#34;
+    pyproject = project_dir / &#34;pyproject.toml&#34;
+    if not pyproject.exists():
+        return None
+    data = load_toml(pyproject)
+    section: dict[str, Any] = data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})
+    return section</code></pre>
+</details>
+<div class="desc"><p>Return <code>[tool.bitrab]</code> from <code>pyproject.toml</code> or None if missing.</p>
+<p>Centralises the <code>data.get("tool", {}).get("bitrab", {})</code> navigation that
+every <code>load_*_config</code> previously repeated.
+Returning None lets callers
+fall back to their own dataclass defaults without re-checking existence.</p></div>
+</dd>
 <dt id="bitrab.mutation.load_mutation_config"><code class="name flex">
 <span>def <span class="ident">load_mutation_config</span></span>(<span>project_dir: Path) ‑> <a title="bitrab.mutation.MutationConfig" href="#bitrab.mutation.MutationConfig">MutationConfig</a></span>
 </code></dt>
@@ -78,16 +136,12 @@ whitelist = [
     Returns a disabled MutationConfig if ``pyproject.toml`` is missing or the
     section is absent.
     &#34;&#34;&#34;
-    pyproject = project_dir / &#34;pyproject.toml&#34;
-    if not pyproject.exists():
+    bitrab_section = load_bitrab_section(project_dir)
+    if bitrab_section is None:
         return MutationConfig()
-
-    data = _load_toml(pyproject)
-    bitrab_section: dict[str, Any] = data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})
     enabled: bool = bool(bitrab_section.get(&#34;warn_on_mutation&#34;, False))
     mutation_section: dict[str, Any] = bitrab_section.get(&#34;mutation&#34;, {})
     whitelist: list[str] = list(mutation_section.get(&#34;whitelist&#34;, []))
-
     return MutationConfig(enabled=enabled, whitelist=whitelist)</code></pre>
 </details>
 <div class="desc"><p>Read <code>[tool.bitrab]</code> from <code>pyproject.toml</code> and return a MutationConfig.</p>
@@ -108,15 +162,12 @@ section is absent.</p></div>
     Returns the default (process) config if ``pyproject.toml`` is missing or
     the section is absent.
     &#34;&#34;&#34;
-    pyproject = project_dir / &#34;pyproject.toml&#34;
-    if not pyproject.exists():
+    bitrab_section = load_bitrab_section(project_dir)
+    if bitrab_section is None:
         return ParallelBackendConfig()
-
-    data = _load_toml(pyproject)
-    bitrab_section: dict[str, Any] = data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})
     backend = str(bitrab_section.get(&#34;parallel_backend&#34;, &#34;process&#34;)).lower()
-
-    return ParallelBackendConfig(backend=backend)</code></pre>
+    dag_batches = str(bitrab_section.get(&#34;dag_scheduler&#34;, &#34;ready&#34;)).lower() == &#34;batch&#34;
+    return ParallelBackendConfig(backend=backend, dag_batches=dag_batches)</code></pre>
 </details>
 <div class="desc"><p>Read <code>[tool.bitrab]</code> from <code>pyproject.toml</code> and return parallel config.</p>
 <p>Returns the default (process) config if <code>pyproject.toml</code> is missing or
@@ -132,16 +183,34 @@ the section is absent.</p></div>
 </summary>
 <pre><code class="python">def load_serial_config(project_dir: Path) -&gt; SerialConfig:
     &#34;&#34;&#34;Read ``[tool.bitrab]`` from ``pyproject.toml`` and return serial config.&#34;&#34;&#34;
-    pyproject = project_dir / &#34;pyproject.toml&#34;
-    if not pyproject.exists():
+    bitrab_section = load_bitrab_section(project_dir)
+    if bitrab_section is None:
         return SerialConfig()
-
-    data = _load_toml(pyproject)
-    bitrab_section: dict[str, Any] = data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})
     enabled = bool(bitrab_section.get(&#34;serial&#34;, False))
     return SerialConfig(enabled=enabled)</code></pre>
 </details>
 <div class="desc"><p>Read <code>[tool.bitrab]</code> from <code>pyproject.toml</code> and return serial config.</p></div>
+</dd>
+<dt id="bitrab.mutation.load_toml"><code class="name flex">
+<span>def <span class="ident">load_toml</span></span>(<span>file_path: Path) ‑> dict[str, typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def load_toml(file_path: Path) -&gt; dict[str, Any]:
+    &#34;&#34;&#34;Load a TOML file, caching the result by path + mtime.&#34;&#34;&#34;
+    try:
+        mtime = file_path.stat().st_mtime
+    except OSError:
+        return load_toml_file(file_path)
+    key = (str(file_path), mtime)
+    if key not in TOML_CACHE:
+        TOML_CACHE[key] = load_toml_file(file_path)
+    return TOML_CACHE[key]</code></pre>
+</details>
+<div class="desc"><p>Load a TOML file, caching the result by path + mtime.</p></div>
 </dd>
 <dt id="bitrab.mutation.load_worktree_config"><code class="name flex">
 <span>def <span class="ident">load_worktree_config</span></span>(<span>project_dir: Path) ‑> <a title="bitrab.mutation.WorktreeConfig" href="#bitrab.mutation.WorktreeConfig">WorktreeConfig</a></span>
@@ -154,18 +223,14 @@ the section is absent.</p></div>
 <pre><code class="python">def load_worktree_config(project_dir: Path) -&gt; WorktreeConfig:
     &#34;&#34;&#34;Read ``[tool.bitrab]`` from ``pyproject.toml`` and return worktree config.
 
-    The default is *enabled* — the whole point of bitrab&#39;s parallel story is
-    speed, and worktrees are what keep parallel jobs from fighting.  Users can
-    opt out via ``use_git_worktrees = false`` and may relocate scratch
-    worktrees with ``worktree_root = &#34;...&#34;``.
+    The default is *disabled*: jobs share the project directory.  Users whose
+    parallel jobs fight over files can opt in via ``use_git_worktrees = true``
+    and may relocate scratch worktrees with ``worktree_root = &#34;...&#34;``.
     &#34;&#34;&#34;
-    pyproject = project_dir / &#34;pyproject.toml&#34;
-    if not pyproject.exists():
+    bitrab_section = load_bitrab_section(project_dir)
+    if bitrab_section is None:
         return WorktreeConfig()
-
-    data = _load_toml(pyproject)
-    bitrab_section: dict[str, Any] = data.get(&#34;tool&#34;, {}).get(&#34;bitrab&#34;, {})
-    enabled = bool(bitrab_section.get(&#34;use_git_worktrees&#34;, True))
+    enabled = bool(bitrab_section.get(&#34;use_git_worktrees&#34;, False))
     root_value = bitrab_section.get(&#34;worktree_root&#34;)
     root: Path | None = None
     if root_value is not None:
@@ -174,11 +239,31 @@ the section is absent.</p></div>
     return WorktreeConfig(enabled=enabled, root=root)</code></pre>
 </details>
 <div class="desc"><p>Read <code>[tool.bitrab]</code> from <code>pyproject.toml</code> and return worktree config.</p>
-<p>The default is <em>enabled</em> — the whole point of bitrab's parallel story is
-speed, and worktrees are what keep parallel jobs from fighting.
-Users can
-opt out via <code>use_git_worktrees = false</code> and may relocate scratch
-worktrees with <code>worktree_root = "..."</code>.</p></div>
+<p>The default is <em>disabled</em>: jobs share the project directory.
+Users whose
+parallel jobs fight over files can opt in via <code>use_git_worktrees = true</code>
+and may relocate scratch worktrees with <code>worktree_root = "..."</code>.</p></div>
+</dd>
+<dt id="bitrab.mutation.snapshot"><code class="name flex">
+<span>def <span class="ident">snapshot</span></span>(<span>project_dir: Path) ‑> dict[str, float]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def snapshot(project_dir: Path) -&gt; dict[str, float]:
+    &#34;&#34;&#34;Walk *project_dir* and return a dict of ``{rel_path: mtime}``.&#34;&#34;&#34;
+    modified: dict[str, float] = {}
+    root = str(project_dir)
+    for dirpath, _dirs, files in os.walk(project_dir):
+        for fname in files:
+            full_str = os.path.join(dirpath, fname)
+            with contextlib.suppress(OSError):
+                modified[os.path.relpath(full_str, root)] = os.stat(full_str).st_mtime
+    return modified</code></pre>
+</details>
+<div class="desc"><p>Walk <em>project_dir</em> and return a dict of <code>{rel_path: mtime}</code>.</p></div>
 </dd>
 </dl>
 </section>
@@ -204,7 +289,7 @@ class MutationConfig:
     @property
     def effective_whitelist(self) -&gt; list[str]:
         &#34;&#34;&#34;Return builtin patterns plus user-supplied ones.&#34;&#34;&#34;
-        return _BUILTIN_WHITELIST + self.whitelist</code></pre>
+        return BUILTIN_WHITELIST + self.whitelist</code></pre>
 </details>
 <div class="desc"><p>Resolved mutation-detection configuration.</p></div>
 <h3>Instance variables</h3>
@@ -218,7 +303,7 @@ class MutationConfig:
 <pre><code class="python">@property
 def effective_whitelist(self) -&gt; list[str]:
     &#34;&#34;&#34;Return builtin patterns plus user-supplied ones.&#34;&#34;&#34;
-    return _BUILTIN_WHITELIST + self.whitelist</code></pre>
+    return BUILTIN_WHITELIST + self.whitelist</code></pre>
 </details>
 <div class="desc"><p>Return builtin patterns plus user-supplied ones.</p></div>
 </dd>
@@ -247,14 +332,14 @@ class MutationSnapshot:
 
     project_dir: Path
     config: MutationConfig
-    _before: dict[str, float] = field(default_factory=dict, init=False)
+    before: dict[str, float] = field(default_factory=dict, init=False)
     # small grace period so timestamps written right at job-end aren&#39;t missed
-    _taken_at: float = field(default_factory=time.monotonic, init=False)
+    taken_at: float = field(default_factory=time.monotonic, init=False)
 
     def take(self) -&gt; None:
         &#34;&#34;&#34;Capture the current state of the project directory.&#34;&#34;&#34;
-        self._before = _snapshot(self.project_dir)
-        self._taken_at = time.monotonic()
+        self.before = snapshot(self.project_dir)
+        self.taken_at = time.monotonic()
 
     def mutations(self) -&gt; list[str]:
         &#34;&#34;&#34;Compare the filesystem against the snapshot.
@@ -262,14 +347,14 @@ class MutationSnapshot:
         Returns a sorted list of relative paths that were created or modified
         after the snapshot was taken, excluding whitelisted paths.
         &#34;&#34;&#34;
-        after = _snapshot(self.project_dir)
+        after = snapshot(self.project_dir)
         whitelist = self.config.effective_whitelist
         changed: list[str] = []
 
         for rel, mtime in after.items():
-            prev = self._before.get(rel)
+            prev = self.before.get(rel)
             if prev is None or mtime &gt; prev:
-                if not _is_whitelisted(rel, whitelist):
+                if not is_whitelisted(rel, whitelist):
                     changed.append(rel)
 
         return sorted(changed)</code></pre>
@@ -277,11 +362,19 @@ class MutationSnapshot:
 <div class="desc"><p>Holds a pre-job filesystem snapshot for later comparison.</p></div>
 <h3>Instance variables</h3>
 <dl>
+<dt id="bitrab.mutation.MutationSnapshot.before"><code class="name">var <span class="ident">before</span> : dict[str, float]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 <dt id="bitrab.mutation.MutationSnapshot.config"><code class="name">var <span class="ident">config</span> : <a title="bitrab.mutation.MutationConfig" href="#bitrab.mutation.MutationConfig">MutationConfig</a></code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 <dt id="bitrab.mutation.MutationSnapshot.project_dir"><code class="name">var <span class="ident">project_dir</span> : pathlib.Path</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.mutation.MutationSnapshot.taken_at"><code class="name">var <span class="ident">taken_at</span> : float</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -302,14 +395,14 @@ class MutationSnapshot:
     Returns a sorted list of relative paths that were created or modified
     after the snapshot was taken, excluding whitelisted paths.
     &#34;&#34;&#34;
-    after = _snapshot(self.project_dir)
+    after = snapshot(self.project_dir)
     whitelist = self.config.effective_whitelist
     changed: list[str] = []
 
     for rel, mtime in after.items():
-        prev = self._before.get(rel)
+        prev = self.before.get(rel)
         if prev is None or mtime &gt; prev:
-            if not _is_whitelisted(rel, whitelist):
+            if not is_whitelisted(rel, whitelist):
                 changed.append(rel)
 
     return sorted(changed)</code></pre>
@@ -328,8 +421,8 @@ after the snapshot was taken, excluding whitelisted paths.</p></div>
 </summary>
 <pre><code class="python">def take(self) -&gt; None:
     &#34;&#34;&#34;Capture the current state of the project directory.&#34;&#34;&#34;
-    self._before = _snapshot(self.project_dir)
-    self._taken_at = time.monotonic()</code></pre>
+    self.before = snapshot(self.project_dir)
+    self.taken_at = time.monotonic()</code></pre>
 </details>
 <div class="desc"><p>Capture the current state of the project directory.</p></div>
 </dd>
@@ -337,7 +430,7 @@ after the snapshot was taken, excluding whitelisted paths.</p></div>
 </dd>
 <dt id="bitrab.mutation.ParallelBackendConfig"><code class="flex name class">
 <span>class <span class="ident">ParallelBackendConfig</span></span>
-<span>(</span><span>backend: str = 'process')</span>
+<span>(</span><span>backend: str = 'process', dag_batches: bool = False)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -353,26 +446,40 @@ class ParallelBackendConfig:
             - ``&#34;process&#34;``: uses ``ProcessPoolExecutor`` (full isolation, GIL-free).
             - ``&#34;thread&#34;``: uses ``ThreadPoolExecutor`` (lighter weight, shared memory,
               but subject to the GIL for CPU-bound work).
+        dag_batches: Run ``needs:`` pipelines in batches, each waiting for the
+            one before, as releases up to 0.5 did.  For pipelines that turn out
+            to rely on an order they do not declare.
     &#34;&#34;&#34;
 
     backend: str = &#34;process&#34;  # &#34;process&#34; | &#34;thread&#34;
+    dag_batches: bool = False
 
     def __post_init__(self) -&gt; None:
         if self.backend not in (&#34;process&#34;, &#34;thread&#34;):
             self.backend = &#34;process&#34;</code></pre>
 </details>
 <div class="desc"><p>Configuration for the parallel execution backend.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>backend</code></strong></dt>
 <dd><code>"process"</code> (default) or <code>"thread"</code>.
 - <code>"process"</code>: uses <code>ProcessPoolExecutor</code> (full isolation, GIL-free).
 - <code>"thread"</code>: uses <code>ThreadPoolExecutor</code> (lighter weight, shared memory,
 but subject to the GIL for CPU-bound work).</dd>
+<dt><strong><code>dag_batches</code></strong></dt>
+<dd>Run <code>needs:</code> pipelines in batches, each waiting for the
+one before, as releases up to 0.5 did.
+For pipelines that turn out
+to rely on an order they do not declare.</dd>
 </dl></div>
 <h3>Instance variables</h3>
 <dl>
 <dt id="bitrab.mutation.ParallelBackendConfig.backend"><code class="name">var <span class="ident">backend</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.mutation.ParallelBackendConfig.dag_batches"><code class="name">var <span class="ident">dag_batches</span> : bool</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -417,7 +524,7 @@ Setting <code>enabled = True</code> pins
 </dd>
 <dt id="bitrab.mutation.WorktreeConfig"><code class="flex name class">
 <span>class <span class="ident">WorktreeConfig</span></span>
-<span>(</span><span>enabled: bool = True, root: Path | None = None)</span>
+<span>(</span><span>enabled: bool = False, root: Path | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -429,28 +536,31 @@ class WorktreeConfig:
     &#34;&#34;&#34;Configuration for per-job git-worktree isolation.
 
     Attributes:
-        enabled: If True (default) and the project is a git repo, each
-            parallel job runs inside its own detached-HEAD worktree under
-            ``.bitrab/worktrees/&lt;job&gt;/`` by default. Serial execution never
-            creates worktrees — there is no parallel conflict to avoid.
-            Outside of a git repo the feature is a silent no-op.
+        enabled: If True and the project is a git repo, each parallel job
+            runs inside its own detached-HEAD worktree under
+            ``.bitrab/worktrees/&lt;job&gt;/``. Off by default: jobs share the
+            project directory, so a job sees the same files however many
+            siblings its stage has. Serial execution never creates
+            worktrees, and outside of a git repo this is a silent no-op.
         root: Optional override for the directory that holds per-job
             worktrees. ``~`` and environment variables are expanded, and
             relative paths are resolved from the project root.
     &#34;&#34;&#34;
 
-    enabled: bool = True
+    enabled: bool = False
     root: Path | None = None</code></pre>
 </details>
 <div class="desc"><p>Configuration for per-job git-worktree isolation.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>enabled</code></strong></dt>
-<dd>If True (default) and the project is a git repo, each
-parallel job runs inside its own detached-HEAD worktree under
-<code>.bitrab/worktrees/&lt;job&gt;/</code> by default. Serial execution never
-creates worktrees — there is no parallel conflict to avoid.
-Outside of a git repo the feature is a silent no-op.</dd>
+<dd>If True and the project is a git repo, each parallel job
+runs inside its own detached-HEAD worktree under
+<code>.bitrab/worktrees/&lt;job&gt;/</code>. Off by default: jobs share the
+project directory, so a job sees the same files however many
+siblings its stage has. Serial execution never creates
+worktrees, and outside of a git repo this is a silent no-op.</dd>
 <dt><strong><code>root</code></strong></dt>
 <dd>Optional override for the directory that holds per-job
 worktrees. <code>~</code> and environment variables are expanded, and
@@ -483,10 +593,14 @@ relative paths are resolved from the project root.</dd>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.mutation.is_whitelisted" href="#bitrab.mutation.is_whitelisted">is_whitelisted</a></code></li>
+<li><code><a title="bitrab.mutation.load_bitrab_section" href="#bitrab.mutation.load_bitrab_section">load_bitrab_section</a></code></li>
 <li><code><a title="bitrab.mutation.load_mutation_config" href="#bitrab.mutation.load_mutation_config">load_mutation_config</a></code></li>
 <li><code><a title="bitrab.mutation.load_parallel_config" href="#bitrab.mutation.load_parallel_config">load_parallel_config</a></code></li>
 <li><code><a title="bitrab.mutation.load_serial_config" href="#bitrab.mutation.load_serial_config">load_serial_config</a></code></li>
+<li><code><a title="bitrab.mutation.load_toml" href="#bitrab.mutation.load_toml">load_toml</a></code></li>
 <li><code><a title="bitrab.mutation.load_worktree_config" href="#bitrab.mutation.load_worktree_config">load_worktree_config</a></code></li>
+<li><code><a title="bitrab.mutation.snapshot" href="#bitrab.mutation.snapshot">snapshot</a></code></li>
 </ul>
 </li>
 <li><h3><a href="#header-classes">Classes</a></h3>
@@ -501,17 +615,20 @@ relative paths are resolved from the project root.</dd>
 </li>
 <li>
 <h4><code><a title="bitrab.mutation.MutationSnapshot" href="#bitrab.mutation.MutationSnapshot">MutationSnapshot</a></code></h4>
-<ul class="">
+<ul class="two-column">
+<li><code><a title="bitrab.mutation.MutationSnapshot.before" href="#bitrab.mutation.MutationSnapshot.before">before</a></code></li>
 <li><code><a title="bitrab.mutation.MutationSnapshot.config" href="#bitrab.mutation.MutationSnapshot.config">config</a></code></li>
 <li><code><a title="bitrab.mutation.MutationSnapshot.mutations" href="#bitrab.mutation.MutationSnapshot.mutations">mutations</a></code></li>
 <li><code><a title="bitrab.mutation.MutationSnapshot.project_dir" href="#bitrab.mutation.MutationSnapshot.project_dir">project_dir</a></code></li>
 <li><code><a title="bitrab.mutation.MutationSnapshot.take" href="#bitrab.mutation.MutationSnapshot.take">take</a></code></li>
+<li><code><a title="bitrab.mutation.MutationSnapshot.taken_at" href="#bitrab.mutation.MutationSnapshot.taken_at">taken_at</a></code></li>
 </ul>
 </li>
 <li>
 <h4><code><a title="bitrab.mutation.ParallelBackendConfig" href="#bitrab.mutation.ParallelBackendConfig">ParallelBackendConfig</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.mutation.ParallelBackendConfig.backend" href="#bitrab.mutation.ParallelBackendConfig.backend">backend</a></code></li>
+<li><code><a title="bitrab.mutation.ParallelBackendConfig.dag_batches" href="#bitrab.mutation.ParallelBackendConfig.dag_batches">dag_batches</a></code></li>
 </ul>
 </li>
 <li>

@@ -13,12 +13,11 @@ Keybindings:
 
 from __future__ import annotations
 
-import contextlib
 import re
 import subprocess  # nosec
 import sys
 import threading
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -26,6 +25,7 @@ from textual.binding import Binding, BindingType
 from textual.message import Message
 from textual.widgets import Button, Footer, Header, RichLog, Static, TabbedContent, TabPane
 
+from bitrab.execution.cancellation import request_interrupt
 from bitrab.models.pipeline import PipelineConfig
 
 if TYPE_CHECKING:
@@ -200,6 +200,8 @@ class PipelineApp(App[int]):
         self.close_on_completion = close_on_completion
         # Map job name → tab_id for fast lookup
         self.job_tab_ids: dict[str, str] = {}
+        # Set when the run broke down for a reason other than a failed job
+        self.internal_error: Exception | None = None
         # Track pipeline success for exit code
         self.pipeline_success: bool | None = None
         # Set when on_pipeline_awaiting_manual has fired; prevents on_pipeline_complete
@@ -240,9 +242,14 @@ class PipelineApp(App[int]):
 
     def run_pipeline_worker(self) -> None:
         """Run inside a background thread. Calls orchestrator which uses ProcessPoolExecutor."""
-        # A failure was already reported through on_pipeline_complete.
-        with contextlib.suppress(Exception):
+        try:
             self.orchestrator.execute_pipeline_tui(self.pipeline, self)
+        except Exception as exc:
+            # A failed job was already reported through on_pipeline_complete.  Anything
+            # else would leave the app waiting forever, so close it and show the error.
+            if self.pipeline_success is None and self.is_running:
+                self.internal_error = exc
+                self.call_from_thread(self.exit, 1)
 
     # ------------------------------------------------------------------
     # Thread-safe callbacks (called via call_from_thread)
@@ -345,6 +352,15 @@ class PipelineApp(App[int]):
     # Actions
     # ------------------------------------------------------------------
 
+    def exit(self, result: int | None = None, return_code: int = 0, message: Any = None) -> None:
+        """Leave the app, stopping jobs that are still running.
+
+        This has to happen here: Textual waits for the pipeline thread before ``run()`` returns.
+        """
+        if self.pipeline_success is None:
+            request_interrupt()
+        super().exit(result, return_code, message)
+
     def action_quit_app(self) -> None:
         """Quit with appropriate exit code."""
         code = 0 if self.pipeline_success else 1
@@ -382,13 +398,13 @@ class PipelineApp(App[int]):
             status_widget.update(f"❌ Copy failed: {exc}")
 
     def action_cancel_pipeline(self) -> None:
-        """Signal the orchestrator to stop after the current stage."""
+        """Start no further jobs; the running ones finish."""
         self.orchestrator.cancel_pipeline()
         summary = self.query_one("#summary", Static)
-        summary.update("🚫 Cancelling… (current stage will finish)")
+        summary.update("🚫 Cancelling… (running jobs will finish)")
 
     def action_cancel_job(self) -> None:
-        """Send SIGTERM to the worker process running the active job."""
+        """Stop the job shown in the active tab."""
         try:
             tabbed = self.query_one(TabbedContent)
             active_id = tabbed.active

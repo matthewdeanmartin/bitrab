@@ -44,20 +44,36 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
-<dt id="bitrab.plan.best_efforts_run"><code class="name flex">
-<span>def <span class="ident">best_efforts_run</span></span>(<span>config_path: Path) ‑> None</span>
+<dt id="bitrab.plan.apply_workflow_rules"><code class="name flex">
+<span>def <span class="ident">apply_workflow_rules</span></span>(<span>raw_config: dict[str, Any], project_dir: Path, change_resolver: Any = None) ‑> tuple[dict[str, typing.Any], bool]</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def best_efforts_run(config_path: Path) -&gt; None:
-    &#34;&#34;&#34;Main entry point for the best-efforts-run command.&#34;&#34;&#34;
-    runner = LocalGitLabRunner()
-    runner.run_pipeline(config_path)</code></pre>
+<pre><code class="python">def apply_workflow_rules(
+    raw_config: dict[str, Any],
+    project_dir: Path,
+    change_resolver: Any = None,
+) -&gt; tuple[dict[str, Any], bool]:
+    &#34;&#34;&#34;Apply ``workflow:rules`` and return ``(config, skipped)``.&#34;&#34;&#34;
+    workflow = raw_config.get(&#34;workflow&#34;)
+    if not isinstance(workflow, dict) or &#34;rules&#34; not in workflow:
+        return raw_config, False
+    rules = parse_rule_configs(workflow.get(&#34;rules&#34;))
+    variables = normalize_variables(raw_config.get(&#34;variables&#34;))
+    manager = VariableManager(variables, project_dir=project_dir)
+    workflow_job = JobConfig(name=&#34;workflow&#34;, rules=rules)
+    env = manager.rules_environment(workflow_job)
+    evaluate_rules(workflow_job, env, project_dir=project_dir, change_resolver=change_resolver)
+    if workflow_job.when == &#34;never&#34;:
+        return raw_config, True
+    result = copy.deepcopy(raw_config)
+    result[&#34;variables&#34;] = {**variables, **workflow_job.variables}
+    return result, False</code></pre>
 </details>
-<div class="desc"><p>Main entry point for the best-efforts-run command.</p></div>
+<div class="desc"><p>Apply <code>workflow:rules</code> and return <code>(config, skipped)</code>.</p></div>
 </dd>
 <dt id="bitrab.plan.filter_pipeline"><code class="name flex">
 <span>def <span class="ident">filter_pipeline</span></span>(<span>pipeline: PipelineConfig,<br>jobs: list[str] | None = None,<br>stages: list[str] | None = None) ‑> <a title="bitrab.models.pipeline.PipelineConfig" href="models/pipeline.html#bitrab.models.pipeline.PipelineConfig">PipelineConfig</a></span>
@@ -106,8 +122,9 @@ el.replaceWith(d);
     )</code></pre>
 </details>
 <div class="desc"><p>Return a copy of <em>pipeline</em> with jobs and stages filtered.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>pipeline</code></strong></dt>
 <dd>The original pipeline configuration.</dd>
 <dt><strong><code>jobs</code></strong></dt>
@@ -117,8 +134,9 @@ Unknown names are silently ignored (callers should warn first).</dd>
 <dd>If given, only keep jobs whose stage is in this list.
 Both filters are applied when both are provided.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>A new PipelineConfig with filtered jobs and trimmed stage list.</p></div>
+<p>Returns
+-----=
+A new PipelineConfig with filtered jobs and trimmed stage list.</p></div>
 </dd>
 <dt id="bitrab.plan.parse_duration"><code class="name flex">
 <span>def <span class="ident">parse_duration</span></span>(<span>value: Any) ‑> float | None</span>
@@ -141,7 +159,7 @@ Both filters are applied when both are provided.</dd>
     s = str(value).strip()
     if not s:
         return None
-    m = _DURATION_RE.fullmatch(s)
+    m = DURATION_RE.fullmatch(s)
     if m:
         weeks, days, hours, minutes, seconds = (int(g or 0) for g in m.groups())
         total = weeks * 7 * 86400 + days * 86400 + hours * 3600 + minutes * 60 + seconds
@@ -156,6 +174,205 @@ Both filters are applied when both are provided.</dd>
 <div class="desc"><p>Parse a GitLab CI timeout string or numeric seconds to float seconds.</p>
 <p>Supports formats like "30m", "1h 30m", "2h", "3600", 3600.
 Returns None if value is None or empty.</p></div>
+</dd>
+<dt id="bitrab.plan.parse_needs"><code class="name flex">
+<span>def <span class="ident">parse_needs</span></span>(<span>raw: Any) ‑> tuple[list[str] | None, list[str]]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def parse_needs(raw: Any) -&gt; tuple[list[str] | None, list[str]]:
+    &#34;&#34;&#34;Return ``(needed job names, those marked artifacts: false)``; None means no ``needs:``.
+
+    Entries that point into other projects or pipelines are left out, because
+    nothing local can satisfy them.
+    &#34;&#34;&#34;
+    if not isinstance(raw, list):
+        return None, []
+    names: list[str] = []
+    without_artifacts: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict) and &#34;job&#34; in item and not {&#34;project&#34;, &#34;pipeline&#34;} &amp; item.keys():
+            names.append(str(item[&#34;job&#34;]))
+            if item.get(&#34;artifacts&#34;) is False:
+                without_artifacts.append(names[-1])
+    return names, without_artifacts</code></pre>
+</details>
+<div class="desc"><p>Return <code>(needed job names, those marked artifacts: false)</code>; None means no <code>needs:</code>.</p>
+<p>Entries that point into other projects or pipelines are left out, because
+nothing local can satisfy them.</p></div>
+</dd>
+<dt id="bitrab.plan.parse_rule_configs"><code class="name flex">
+<span>def <span class="ident">parse_rule_configs</span></span>(<span>rules_raw: Any) ‑> list[<a title="bitrab.models.pipeline.RuleConfig" href="models/pipeline.html#bitrab.models.pipeline.RuleConfig">RuleConfig</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def parse_rule_configs(rules_raw: Any) -&gt; list[RuleConfig]:
+    &#34;&#34;&#34;Parse job or workflow rule mappings into shared ``RuleConfig`` objects.&#34;&#34;&#34;
+    rules: list[RuleConfig] = []
+    if not isinstance(rules_raw, list):
+        return rules
+    for raw in rules_raw:
+        if not isinstance(raw, dict):
+            continue
+        rule_needs, rule_needs_without_artifacts = parse_needs(raw.get(&#34;needs&#34;))
+
+        rule_exists: list[str] | None = None
+        if &#34;exists&#34; in raw:
+            exists_raw = raw[&#34;exists&#34;]
+            if isinstance(exists_raw, list):
+                rule_exists = [str(pattern) for pattern in exists_raw]
+            elif isinstance(exists_raw, str):
+                rule_exists = [exists_raw]
+
+        rule_changes: list[str] | None = None
+        rule_compare_to: str | None = None
+        if &#34;changes&#34; in raw:
+            changes_raw = raw[&#34;changes&#34;]
+            if isinstance(changes_raw, list):
+                rule_changes = [str(pattern) for pattern in changes_raw]
+            elif isinstance(changes_raw, dict):
+                paths_raw = changes_raw.get(&#34;paths&#34;, [])
+                if isinstance(paths_raw, list):
+                    rule_changes = [str(pattern) for pattern in paths_raw]
+                elif isinstance(paths_raw, str):
+                    rule_changes = [paths_raw]
+                compare_raw = changes_raw.get(&#34;compare_to&#34;)
+                if compare_raw is not None:
+                    rule_compare_to = str(compare_raw)
+
+        variables = normalize_variables(raw.get(&#34;variables&#34;))
+        rules.append(
+            RuleConfig(
+                if_expr=str(raw[&#34;if&#34;]) if raw.get(&#34;if&#34;) is not None else None,
+                when=str(raw[&#34;when&#34;]) if raw.get(&#34;when&#34;) is not None else None,
+                allow_failure=raw.get(&#34;allow_failure&#34;) if isinstance(raw.get(&#34;allow_failure&#34;), bool) else None,
+                variables=variables,
+                needs=rule_needs,
+                needs_without_artifacts=rule_needs_without_artifacts,
+                exists=rule_exists,
+                changes=rule_changes,
+                compare_to=rule_compare_to,
+            )
+        )
+    return rules</code></pre>
+</details>
+<div class="desc"><p>Parse job or workflow rule mappings into shared <code>RuleConfig</code> objects.</p></div>
+</dd>
+<dt id="bitrab.plan.persist_run_log"><code class="name flex">
+<span>def <span class="ident">persist_run_log</span></span>(<span>project_dir: Path, event_collector: Any, started_at: float, pipeline: Any) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def persist_run_log(
+    project_dir: Path,
+    event_collector: Any,
+    started_at: float,
+    pipeline: Any,
+) -&gt; None:
+    &#34;&#34;&#34;Write a run log to .bitrab/logs/&lt;run_id&gt;/ — silently ignore errors.&#34;&#34;&#34;
+    import logging
+
+    try:
+        from bitrab.folder import maybe_warn_size, write_run_log
+
+        summary = event_collector.summary()
+        events = event_collector.events
+
+        events_json = [
+            {
+                &#34;event_type&#34;: e.event_type.value,
+                &#34;timestamp&#34;: e.timestamp,
+                &#34;wall_time&#34;: e.wall_time,
+                &#34;stage&#34;: e.stage,
+                &#34;job&#34;: e.job,
+                &#34;data&#34;: e.data,
+            }
+            for e in events
+        ]
+
+        # Build matrix metadata: for each expanded job record its combination.
+        matrix_jobs: list[dict[str, Any]] = []
+        for job in pipeline.jobs:
+            if job.parallel_total &gt; 0:
+                entry: dict[str, Any] = {
+                    &#34;name&#34;: job.name,
+                    &#34;parallel_index&#34;: job.parallel_index,
+                    &#34;parallel_total&#34;: job.parallel_total,
+                }
+                # Include the variables that differ between instances.
+                # CI_NODE_INDEX / CI_NODE_TOTAL are always present; for matrix
+                # jobs the user-defined combo keys are mixed in as well.
+                entry[&#34;ci_node_index&#34;] = job.variables.get(&#34;CI_NODE_INDEX&#34;)
+                entry[&#34;ci_node_total&#34;] = job.variables.get(&#34;CI_NODE_TOTAL&#34;)
+                if &#34;: [&#34; in job.name:
+                    # matrix job — record the combination variables
+                    label_part = job.name.split(&#34;: [&#34;, 1)[1].rstrip(&#34;]&#34;)
+                    combo: dict[str, str] = {}
+                    for pair in label_part.split(&#34;, &#34;):
+                        if &#34;=&#34; in pair:
+                            k, v = pair.split(&#34;=&#34;, 1)
+                            combo[k] = v
+                    if combo:
+                        entry[&#34;matrix_combo&#34;] = combo
+                matrix_jobs.append(entry)
+
+        meta = {
+            &#34;started_at&#34;: started_at,
+            &#34;success&#34;: summary.success,
+            &#34;total_duration_s&#34;: summary.total_duration_s,
+            &#34;job_count&#34;: len(pipeline.jobs),
+        }
+        if matrix_jobs:
+            meta[&#34;matrix_jobs&#34;] = matrix_jobs
+
+        write_run_log(project_dir, events_json, summary.format_text(), meta)
+
+        warn = maybe_warn_size(project_dir)
+        if warn:
+            safe_print(warn)
+    except Exception as exc:  # pylint: disable=broad-except
+        logging.getLogger(__name__).debug(&#34;Failed to persist run log: %s&#34;, exc)</code></pre>
+</details>
+<div class="desc"><p>Write a run log to .bitrab/logs/<run_id>/ — silently ignore errors.</p></div>
+</dd>
+<dt id="bitrab.plan.reject_unsupported_jobs"><code class="name flex">
+<span>def <span class="ident">reject_unsupported_jobs</span></span>(<span>pipeline: PipelineConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def reject_unsupported_jobs(pipeline: PipelineConfig) -&gt; None:
+    &#34;&#34;&#34;Refuse a run that would start jobs bitrab cannot run faithfully.
+
+    Running them anyway would report success for work that never happened, or start
+    a deploy whose filter was not understood.
+    &#34;&#34;&#34;
+    problems = [
+        f&#34;&#39;{job.name}&#39; uses {&#39;, &#39;.join(job.unsupported)}&#34;
+        for job in pipeline.jobs
+        if job.unsupported and job.when not in {&#34;never&#34;, &#34;manual&#34;}
+    ]
+    if problems:
+        raise GitlabRunnerError(
+            f&#34;Not supported locally: {&#39;; &#39;.join(problems)}. Use --jobs or --stage to run the other jobs.&#34;
+        )</code></pre>
+</details>
+<div class="desc"><p>Refuse a run that would start jobs bitrab cannot run faithfully.</p>
+<p>Running them anyway would report success for work that never happened, or start
+a deploy whose filter was not understood.</p></div>
 </dd>
 </dl>
 </section>
@@ -182,11 +399,8 @@ Returns None if value is None or empty.</p></div>
     &#34;&#34;&#34;
 
     def __init__(self, base_path: Path | None = None):
-        if not base_path:
-            self.base_path = Path.cwd()
-        else:
-            self.base_path = base_path
-        self.loader = ConfigurationLoader(base_path)
+        self.base_path = (base_path or Path.cwd()).resolve()
+        self.loader = ConfigurationLoader(self.base_path)
         self.processor = PipelineProcessor()
         self.job_executor: JobExecutor | None = None
         self.orchestrator: StageOrchestrator | None = None
@@ -204,7 +418,16 @@ Returns None if value is None or empty.</p></div>
         serial: bool | None = None,
         use_worktrees: bool | None = None,
         exit_on_completion: bool = False,
-    ) -&gt; None:
+        input_values: dict[str, Any] | None = None,
+        prompt_missing_inputs: bool = False,
+        no_cache: bool = False,
+        incremental: bool = False,
+        refresh: bool = False,
+        offline: bool = False,
+        changed: bool = False,
+        changes_base: str | None = None,
+        no_include_cache: bool = False,
+    ) -&gt; bool:
         &#34;&#34;&#34;
         Run the complete pipeline.
 
@@ -220,14 +443,45 @@ Returns None if value is None or empty.</p></div>
             serial: Run jobs one at a time, safe for mutating jobs.
             use_worktrees: Use git to run all jobs in parallel even if some of them mutate the file system
             exit_on_completion: Close TUI automatically when the pipeline finishes.
+            input_values: Root pipeline input values for ``spec:inputs``.
+            prompt_missing_inputs: Prompt interactively for missing required root inputs.
+            no_cache: Bypass ``cache:`` restore and save for this run.
+            incremental: Skip jobs whose fingerprint matches a recorded
+                success (fingerprint memoization).
+            refresh: With *incremental*: run every job anyway but record
+                fresh fingerprints.  Implies *incremental*.
+            offline: Resolve remote includes only from the vendor snapshot.
+            changed: Run jobs affected by the local changed-file set.
+            changes_base: Explicit git ref used as the local changes baseline.
+            no_include_cache: Bypass transparent remote-include cache reads and writes.
 
         Raises:
             GitLabCIError: If there is an error in the pipeline configuration.
             Exception: For unexpected errors.
         &#34;&#34;&#34;
         # Load and process configuration
-        raw_config = self.loader.load_config(config_path)
+        self.loader.offline = offline
+        self.loader.no_include_cache = no_include_cache
+        raw_config = self.loader.load_config_with_inputs(
+            config_path=config_path,
+            input_values=input_values,
+            prompt_missing_inputs=prompt_missing_inputs,
+        )
+        from bitrab.changes import ChangeResolver, select_changed_jobs
+
+        change_resolver = ChangeResolver(self.base_path, changes_base)
+        raw_config, workflow_skipped = apply_workflow_rules(raw_config, self.base_path, change_resolver)
+        if workflow_skipped:
+            safe_print(&#34;⏭️  Pipeline skipped by workflow:rules (run exit code 3).&#34;)
+            return False
         pipeline = self.processor.process_config(raw_config)
+        if changed:
+            changed_names = select_changed_jobs(pipeline, change_resolver.resolve())
+            pipeline = filter_pipeline(pipeline, jobs=sorted(changed_names))
+            if not pipeline.jobs:
+                safe_print(&#34;✅ No jobs are affected by the changed-file set.&#34;)
+                return True
+            safe_print(f&#34;🧭 Changed-file selection kept {len(pipeline.jobs)} job(s).&#34;)
 
         # Apply job/stage filters with warnings for unknown names
         if job_filter is not None or stage_filter is not None:
@@ -244,21 +498,31 @@ Returns None if value is None or empty.</p></div>
             pipeline = filter_pipeline(pipeline, jobs=job_filter, stages=stage_filter)
             if not pipeline.jobs:
                 safe_print(&#34;⚠️  No jobs match the given filter — nothing to run.&#34;)
-                return
+                return True
 
         # Set up execution components
         variable_manager = VariableManager(pipeline.variables, project_dir=self.base_path)
 
-        # Evaluate rules for each job
-        # We use a base environment (os + global + builtin) for rule evaluation
-        base_env = os.environ.copy()
-        base_env.update(variable_manager.gitlab_ci_vars)
-        base_env.update(variable_manager.base_variables)
-
         for job in pipeline.jobs:
-            evaluate_rules(job, base_env, project_dir=self.base_path)
+            evaluate_rules(
+                job,
+                variable_manager.rules_environment(job),
+                project_dir=self.base_path,
+                change_resolver=change_resolver,
+            )
+        reject_unsupported_jobs(pipeline)
 
-        self.job_executor = JobExecutor(variable_manager, dry_run=dry_run, project_dir=self.base_path)
+        self.job_executor = JobExecutor(
+            variable_manager, dry_run=dry_run, project_dir=self.base_path, cache_enabled=not no_cache
+        )
+
+        # --incremental fingerprint memoization.  --refresh implies the
+        # machinery is active (fingerprints are recorded) but every job runs.
+        fingerprints = None
+        if incremental or refresh:
+            from bitrab.execution.fingerprint import FingerprintManager
+
+            fingerprints = FingerprintManager(self.base_path, refresh=refresh)
 
         from bitrab.mutation import (
             WorktreeConfig,
@@ -271,9 +535,7 @@ Returns None if value is None or empty.</p></div>
         mutation_config = load_mutation_config(self.base_path)
         parallel_config = load_parallel_config(self.base_path)
         if parallel_backend is not None:
-            from bitrab.mutation import ParallelBackendConfig
-
-            parallel_config = ParallelBackendConfig(backend=parallel_backend)
+            parallel_config = dataclasses.replace(parallel_config, backend=parallel_backend)
 
         worktree_config = load_worktree_config(self.base_path)
         if use_worktrees is not None:
@@ -282,11 +544,9 @@ Returns None if value is None or empty.</p></div>
         serial_config = load_serial_config(self.base_path)
         serial_active = serial_config.enabled if serial is None else bool(serial)
         if dry_run and not serial_active and parallel_backend is None and parallel_config.backend == &#34;process&#34;:
-            from bitrab.mutation import ParallelBackendConfig
-
             # Dry runs never execute user scripts, so process isolation adds spawn
             # cost without providing any safety benefit.
-            parallel_config = ParallelBackendConfig(backend=&#34;thread&#34;)
+            parallel_config = dataclasses.replace(parallel_config, backend=&#34;thread&#34;)
         if serial_active:
             # Pin degree of parallelism to 1 — one job at a time, shared cwd.
             # Formatters / autofixers that mutate the real tree must run like
@@ -296,47 +556,55 @@ Returns None if value is None or empty.</p></div>
             worktree_config = WorktreeConfig(enabled=False, root=worktree_config.root)
             safe_print(&#34;🔒 Serial mode: running one job at a time in the project root (worktrees disabled).&#34;)
 
-        event_collector = None
-        started_at = __import__(&#34;time&#34;).time()
-
+        started_at = time.time()
+        orchestrator: Any
         if use_tui or (ci_mode and not dry_run):
             from bitrab.tui.orchestrator import TUIOrchestrator
 
-            tui_orchestrator = TUIOrchestrator(
+            orchestrator = TUIOrchestrator(
                 self.job_executor,
                 maximum_degree_of_parallelism=maximum_degree_of_parallelism,
                 mutation_config=mutation_config,
                 parallel_backend=parallel_config,
                 worktree_config=worktree_config,
+                fingerprints=fingerprints,
             )
-            if use_tui:
-                from bitrab.tui.app import PipelineApp
-
-                app = PipelineApp(pipeline, tui_orchestrator, close_on_completion=exit_on_completion)
-                exit_code = app.run()
-                if exit_code:
-                    raise RuntimeError(&#34;Pipeline failed — see TUI output for details&#34;)
-            else:
-                tui_orchestrator.execute_pipeline_ci(pipeline)
-            event_collector = tui_orchestrator.event_collector
         else:
-            self.orchestrator = StageOrchestrator(
+            orchestrator = self.orchestrator = StageOrchestrator(
                 self.job_executor,
                 maximum_degree_of_parallelism=maximum_degree_of_parallelism,
                 dry_run=dry_run,
                 mutation_config=mutation_config,
                 parallel_backend=parallel_config,
                 worktree_config=worktree_config,
+                fingerprints=fingerprints,
             )
-            self.orchestrator.execute_pipeline(pipeline)
-            event_collector = getattr(self.orchestrator, &#34;event_collector&#34;, None)
 
-        if not dry_run and event_collector is not None:
-            _persist_run_log(self.base_path, event_collector, started_at, pipeline)</code></pre>
+        try:
+            if use_tui:
+                from bitrab.tui.app import PipelineApp
+
+                orchestrator.prepare_for_tui()
+                app = PipelineApp(pipeline, orchestrator, close_on_completion=exit_on_completion)
+                exit_code = app.run()
+                if app.internal_error is not None:
+                    raise app.internal_error
+                if exit_code:
+                    raise RuntimeError(&#34;Pipeline failed — see TUI output for details&#34;)
+            elif ci_mode and not dry_run:
+                orchestrator.execute_pipeline_ci(pipeline)
+            else:
+                orchestrator.execute_pipeline(pipeline)
+        finally:
+            # A failed run is the one whose log matters most.
+            if not dry_run and orchestrator.event_collector is not None:
+                persist_run_log(self.base_path, orchestrator.event_collector, started_at, pipeline)
+        return True</code></pre>
 </details>
 <div class="desc"><p>Main runner class that orchestrates the entire pipeline execution.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>base_path</code></strong></dt>
 <dd>The base path for resolving configuration files.</dd>
 <dt><strong><code>loader</code></strong></dt>
@@ -347,7 +615,7 @@ Returns None if value is None or empty.</p></div>
 <h3>Methods</h3>
 <dl>
 <dt id="bitrab.plan.LocalGitLabRunner.run_pipeline"><code class="name flex">
-<span>def <span class="ident">run_pipeline</span></span>(<span>self,<br>config_path: Path | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>dry_run: bool = False,<br>use_tui: bool = False,<br>ci_mode: bool = False,<br>job_filter: list[str] | None = None,<br>stage_filter: list[str] | None = None,<br>parallel_backend: str | None = None,<br>serial: bool | None = None,<br>use_worktrees: bool | None = None,<br>exit_on_completion: bool = False) ‑> None</span>
+<span>def <span class="ident">run_pipeline</span></span>(<span>self,<br>config_path: Path | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>dry_run: bool = False,<br>use_tui: bool = False,<br>ci_mode: bool = False,<br>job_filter: list[str] | None = None,<br>stage_filter: list[str] | None = None,<br>parallel_backend: str | None = None,<br>serial: bool | None = None,<br>use_worktrees: bool | None = None,<br>exit_on_completion: bool = False,<br>input_values: dict[str, Any] | None = None,<br>prompt_missing_inputs: bool = False,<br>no_cache: bool = False,<br>incremental: bool = False,<br>refresh: bool = False,<br>offline: bool = False,<br>changed: bool = False,<br>changes_base: str | None = None,<br>no_include_cache: bool = False) ‑> bool</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -367,7 +635,16 @@ Returns None if value is None or empty.</p></div>
     serial: bool | None = None,
     use_worktrees: bool | None = None,
     exit_on_completion: bool = False,
-) -&gt; None:
+    input_values: dict[str, Any] | None = None,
+    prompt_missing_inputs: bool = False,
+    no_cache: bool = False,
+    incremental: bool = False,
+    refresh: bool = False,
+    offline: bool = False,
+    changed: bool = False,
+    changes_base: str | None = None,
+    no_include_cache: bool = False,
+) -&gt; bool:
     &#34;&#34;&#34;
     Run the complete pipeline.
 
@@ -383,14 +660,45 @@ Returns None if value is None or empty.</p></div>
         serial: Run jobs one at a time, safe for mutating jobs.
         use_worktrees: Use git to run all jobs in parallel even if some of them mutate the file system
         exit_on_completion: Close TUI automatically when the pipeline finishes.
+        input_values: Root pipeline input values for ``spec:inputs``.
+        prompt_missing_inputs: Prompt interactively for missing required root inputs.
+        no_cache: Bypass ``cache:`` restore and save for this run.
+        incremental: Skip jobs whose fingerprint matches a recorded
+            success (fingerprint memoization).
+        refresh: With *incremental*: run every job anyway but record
+            fresh fingerprints.  Implies *incremental*.
+        offline: Resolve remote includes only from the vendor snapshot.
+        changed: Run jobs affected by the local changed-file set.
+        changes_base: Explicit git ref used as the local changes baseline.
+        no_include_cache: Bypass transparent remote-include cache reads and writes.
 
     Raises:
         GitLabCIError: If there is an error in the pipeline configuration.
         Exception: For unexpected errors.
     &#34;&#34;&#34;
     # Load and process configuration
-    raw_config = self.loader.load_config(config_path)
+    self.loader.offline = offline
+    self.loader.no_include_cache = no_include_cache
+    raw_config = self.loader.load_config_with_inputs(
+        config_path=config_path,
+        input_values=input_values,
+        prompt_missing_inputs=prompt_missing_inputs,
+    )
+    from bitrab.changes import ChangeResolver, select_changed_jobs
+
+    change_resolver = ChangeResolver(self.base_path, changes_base)
+    raw_config, workflow_skipped = apply_workflow_rules(raw_config, self.base_path, change_resolver)
+    if workflow_skipped:
+        safe_print(&#34;⏭️  Pipeline skipped by workflow:rules (run exit code 3).&#34;)
+        return False
     pipeline = self.processor.process_config(raw_config)
+    if changed:
+        changed_names = select_changed_jobs(pipeline, change_resolver.resolve())
+        pipeline = filter_pipeline(pipeline, jobs=sorted(changed_names))
+        if not pipeline.jobs:
+            safe_print(&#34;✅ No jobs are affected by the changed-file set.&#34;)
+            return True
+        safe_print(f&#34;🧭 Changed-file selection kept {len(pipeline.jobs)} job(s).&#34;)
 
     # Apply job/stage filters with warnings for unknown names
     if job_filter is not None or stage_filter is not None:
@@ -407,21 +715,31 @@ Returns None if value is None or empty.</p></div>
         pipeline = filter_pipeline(pipeline, jobs=job_filter, stages=stage_filter)
         if not pipeline.jobs:
             safe_print(&#34;⚠️  No jobs match the given filter — nothing to run.&#34;)
-            return
+            return True
 
     # Set up execution components
     variable_manager = VariableManager(pipeline.variables, project_dir=self.base_path)
 
-    # Evaluate rules for each job
-    # We use a base environment (os + global + builtin) for rule evaluation
-    base_env = os.environ.copy()
-    base_env.update(variable_manager.gitlab_ci_vars)
-    base_env.update(variable_manager.base_variables)
-
     for job in pipeline.jobs:
-        evaluate_rules(job, base_env, project_dir=self.base_path)
+        evaluate_rules(
+            job,
+            variable_manager.rules_environment(job),
+            project_dir=self.base_path,
+            change_resolver=change_resolver,
+        )
+    reject_unsupported_jobs(pipeline)
 
-    self.job_executor = JobExecutor(variable_manager, dry_run=dry_run, project_dir=self.base_path)
+    self.job_executor = JobExecutor(
+        variable_manager, dry_run=dry_run, project_dir=self.base_path, cache_enabled=not no_cache
+    )
+
+    # --incremental fingerprint memoization.  --refresh implies the
+    # machinery is active (fingerprints are recorded) but every job runs.
+    fingerprints = None
+    if incremental or refresh:
+        from bitrab.execution.fingerprint import FingerprintManager
+
+        fingerprints = FingerprintManager(self.base_path, refresh=refresh)
 
     from bitrab.mutation import (
         WorktreeConfig,
@@ -434,9 +752,7 @@ Returns None if value is None or empty.</p></div>
     mutation_config = load_mutation_config(self.base_path)
     parallel_config = load_parallel_config(self.base_path)
     if parallel_backend is not None:
-        from bitrab.mutation import ParallelBackendConfig
-
-        parallel_config = ParallelBackendConfig(backend=parallel_backend)
+        parallel_config = dataclasses.replace(parallel_config, backend=parallel_backend)
 
     worktree_config = load_worktree_config(self.base_path)
     if use_worktrees is not None:
@@ -445,11 +761,9 @@ Returns None if value is None or empty.</p></div>
     serial_config = load_serial_config(self.base_path)
     serial_active = serial_config.enabled if serial is None else bool(serial)
     if dry_run and not serial_active and parallel_backend is None and parallel_config.backend == &#34;process&#34;:
-        from bitrab.mutation import ParallelBackendConfig
-
         # Dry runs never execute user scripts, so process isolation adds spawn
         # cost without providing any safety benefit.
-        parallel_config = ParallelBackendConfig(backend=&#34;thread&#34;)
+        parallel_config = dataclasses.replace(parallel_config, backend=&#34;thread&#34;)
     if serial_active:
         # Pin degree of parallelism to 1 — one job at a time, shared cwd.
         # Formatters / autofixers that mutate the real tree must run like
@@ -459,47 +773,55 @@ Returns None if value is None or empty.</p></div>
         worktree_config = WorktreeConfig(enabled=False, root=worktree_config.root)
         safe_print(&#34;🔒 Serial mode: running one job at a time in the project root (worktrees disabled).&#34;)
 
-    event_collector = None
-    started_at = __import__(&#34;time&#34;).time()
-
+    started_at = time.time()
+    orchestrator: Any
     if use_tui or (ci_mode and not dry_run):
         from bitrab.tui.orchestrator import TUIOrchestrator
 
-        tui_orchestrator = TUIOrchestrator(
+        orchestrator = TUIOrchestrator(
             self.job_executor,
             maximum_degree_of_parallelism=maximum_degree_of_parallelism,
             mutation_config=mutation_config,
             parallel_backend=parallel_config,
             worktree_config=worktree_config,
+            fingerprints=fingerprints,
         )
-        if use_tui:
-            from bitrab.tui.app import PipelineApp
-
-            app = PipelineApp(pipeline, tui_orchestrator, close_on_completion=exit_on_completion)
-            exit_code = app.run()
-            if exit_code:
-                raise RuntimeError(&#34;Pipeline failed — see TUI output for details&#34;)
-        else:
-            tui_orchestrator.execute_pipeline_ci(pipeline)
-        event_collector = tui_orchestrator.event_collector
     else:
-        self.orchestrator = StageOrchestrator(
+        orchestrator = self.orchestrator = StageOrchestrator(
             self.job_executor,
             maximum_degree_of_parallelism=maximum_degree_of_parallelism,
             dry_run=dry_run,
             mutation_config=mutation_config,
             parallel_backend=parallel_config,
             worktree_config=worktree_config,
+            fingerprints=fingerprints,
         )
-        self.orchestrator.execute_pipeline(pipeline)
-        event_collector = getattr(self.orchestrator, &#34;event_collector&#34;, None)
 
-    if not dry_run and event_collector is not None:
-        _persist_run_log(self.base_path, event_collector, started_at, pipeline)</code></pre>
+    try:
+        if use_tui:
+            from bitrab.tui.app import PipelineApp
+
+            orchestrator.prepare_for_tui()
+            app = PipelineApp(pipeline, orchestrator, close_on_completion=exit_on_completion)
+            exit_code = app.run()
+            if app.internal_error is not None:
+                raise app.internal_error
+            if exit_code:
+                raise RuntimeError(&#34;Pipeline failed — see TUI output for details&#34;)
+        elif ci_mode and not dry_run:
+            orchestrator.execute_pipeline_ci(pipeline)
+        else:
+            orchestrator.execute_pipeline(pipeline)
+    finally:
+        # A failed run is the one whose log matters most.
+        if not dry_run and orchestrator.event_collector is not None:
+            persist_run_log(self.base_path, orchestrator.event_collector, started_at, pipeline)
+    return True</code></pre>
 </details>
 <div class="desc"><p>Run the complete pipeline.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>config_path</code></strong></dt>
 <dd>Path to the pipeline configuration file.</dd>
 <dt><strong><code>maximum_degree_of_parallelism</code></strong></dt>
@@ -522,9 +844,29 @@ Returns None if value is None or empty.</p></div>
 <dd>Use git to run all jobs in parallel even if some of them mutate the file system</dd>
 <dt><strong><code>exit_on_completion</code></strong></dt>
 <dd>Close TUI automatically when the pipeline finishes.</dd>
-</dl>
-<h2 id="raises">Raises</h2>
-<dl>
+<dt><strong><code>input_values</code></strong></dt>
+<dd>Root pipeline input values for <code>spec:inputs</code>.</dd>
+<dt><strong><code>prompt_missing_inputs</code></strong></dt>
+<dd>Prompt interactively for missing required root inputs.</dd>
+<dt><strong><code>no_cache</code></strong></dt>
+<dd>Bypass <code>cache:</code> restore and save for this run.</dd>
+<dt><strong><code>incremental</code></strong></dt>
+<dd>Skip jobs whose fingerprint matches a recorded
+success (fingerprint memoization).</dd>
+<dt><strong><code>refresh</code></strong></dt>
+<dd>With <em>incremental</em>: run every job anyway but record
+fresh fingerprints.
+Implies <em>incremental</em>.</dd>
+<dt><strong><code>offline</code></strong></dt>
+<dd>Resolve remote includes only from the vendor snapshot.</dd>
+<dt><strong><code>changed</code></strong></dt>
+<dd>Run jobs affected by the local changed-file set.</dd>
+<dt><strong><code>changes_base</code></strong></dt>
+<dd>Explicit git ref used as the local changes baseline.</dd>
+<dt><strong><code>no_include_cache</code></strong></dt>
+<dd>Bypass transparent remote-include cache reads and writes.</dd>
+<dt>Raises</dt>
+<dt>-----=</dt>
 <dt><code>GitLabCIError</code></dt>
 <dd>If there is an error in the pipeline configuration.</dd>
 <dt><code>Exception</code></dt>
@@ -549,19 +891,28 @@ Returns None if value is None or empty.</p></div>
         RESERVED_KEYWORDS: Reserved keywords in GitLab CI configuration.
     &#34;&#34;&#34;
 
-    RESERVED_KEYWORDS = {
-        &#34;stages&#34;,
-        &#34;variables&#34;,
-        &#34;default&#34;,
-        &#34;include&#34;,
-        &#34;image&#34;,
-        &#34;services&#34;,
-        &#34;before_script&#34;,
-        &#34;after_script&#34;,
-        &#34;cache&#34;,
-        &#34;artifacts&#34;,
-        &#34;extends&#34;,
-    }
+    RESERVED_KEYWORDS = frozenset(
+        {
+            &#34;stages&#34;,
+            &#34;variables&#34;,
+            &#34;default&#34;,
+            &#34;include&#34;,
+            &#34;image&#34;,
+            &#34;services&#34;,
+            &#34;before_script&#34;,
+            &#34;after_script&#34;,
+            &#34;cache&#34;,
+            &#34;artifacts&#34;,
+            &#34;extends&#34;,
+            &#34;workflow&#34;,
+        }
+    )
+
+    # Used when the file has no `stages:`.
+    DEFAULT_STAGES = (&#34;build&#34;, &#34;test&#34;, &#34;deploy&#34;)
+    # Always available, and always first and last, whether or not they are listed.
+    FIRST_STAGE = &#34;.pre&#34;
+    LAST_STAGE = &#34;.post&#34;
 
     def process_config(self, raw_config: dict[str, Any]) -&gt; PipelineConfig:
         &#34;&#34;&#34;
@@ -577,29 +928,65 @@ Returns None if value is None or empty.</p></div>
         raw_config = copy.deepcopy(raw_config)
 
         # Resolve extends: directives before building job objects
-        raw_config = self._resolve_extends(raw_config)
+        raw_config = self.resolve_extends(raw_config)
 
         # Extract global configuration
-        stages = raw_config.get(&#34;stages&#34;, [&#34;test&#34;])
-        global_variables = raw_config.get(&#34;variables&#34;, {})
-        default_config = self._process_default_config(raw_config.get(&#34;default&#34;, {}))
+        global_variables = normalize_variables(raw_config.get(&#34;variables&#34;))
+        default_config = self.process_default_config(raw_config)
+
+        # Default cache: `default: cache:` wins over the (older) top-level
+        # `cache:` alias; both act as the per-job default that a job-level
+        # `cache:` overrides wholesale.
+        raw_default = raw_config.get(&#34;default&#34;, {})
+        raw_cache = raw_default.get(&#34;cache&#34;) if isinstance(raw_default, dict) and &#34;cache&#34; in raw_default else None
+        if raw_cache is None:
+            raw_cache = raw_config.get(&#34;cache&#34;)
+        global_cache = self.parse_cache_entries(raw_cache)
 
         # Process jobs — skip reserved keywords and hidden templates (`.name`)
         jobs = []
         for name, job_data in raw_config.items():
             if name not in self.RESERVED_KEYWORDS and not name.startswith(&#34;.&#34;) and isinstance(job_data, dict):
-                job = self._process_job(name, job_data, default_config, global_variables)
+                job = self.process_job(name, job_data, default_config, global_variables, global_cache=global_cache)
                 jobs.append(job)
 
+        stages = self.resolve_stages(raw_config.get(&#34;stages&#34;), jobs)
+
         # Expand parallel: N and parallel: matrix: directives
-        jobs = self._expand_parallel_jobs(jobs, raw_config)
+        jobs = self.expand_parallel_jobs(jobs, raw_config)
 
         # Resolve needs references to expanded matrix/parallel jobs
-        jobs = self._resolve_expanded_needs(jobs)
+        jobs = self.resolve_expanded_needs(jobs)
 
         return PipelineConfig(stages=stages, variables=global_variables, default=default_config, jobs=jobs)
 
-    def _resolve_extends(self, raw_config: dict[str, Any]) -&gt; dict[str, Any]:
+    def resolve_stages(self, declared: Any, jobs: list[JobConfig]) -&gt; list[str]:
+        &#34;&#34;&#34;Return the ordered stage list, rejecting jobs whose stage does not exist.
+
+        Such a job would otherwise never be scheduled, and the run would succeed
+        without it.  Implicit stages are listed only when a job uses them.
+        &#34;&#34;&#34;
+        used = {job.stage for job in jobs}
+        implicit = {self.FIRST_STAGE, self.LAST_STAGE}
+        middle = (
+            [str(stage) for stage in declared if stage not in implicit]
+            if declared
+            else [stage for stage in self.DEFAULT_STAGES if stage in used] or [&#34;test&#34;]
+        )
+
+        available = {*(middle if declared else self.DEFAULT_STAGES), *implicit}
+        for job in jobs:
+            if job.stage not in available:
+                names = &#34;, &#34;.join([self.FIRST_STAGE, *(middle if declared else self.DEFAULT_STAGES), self.LAST_STAGE])
+                raise GitlabRunnerError(
+                    f&#34;Job &#39;{job.name}&#39;: stage &#39;{job.stage}&#39; does not exist; available stages are {names}&#34;
+                )
+
+        first = [self.FIRST_STAGE] if self.FIRST_STAGE in used else []
+        last = [self.LAST_STAGE] if self.LAST_STAGE in used else []
+        return [*first, *middle, *last]
+
+    def resolve_extends(self, raw_config: dict[str, Any]) -&gt; dict[str, Any]:
         &#34;&#34;&#34;Resolve all ``extends:`` directives in *raw_config*.
 
         GitLab semantics:
@@ -625,11 +1012,11 @@ Returns None if value is None or empty.</p></div>
 
         resolved: dict[str, dict[str, Any]] = {}
 
-        def _resolve_one(name: str, chain: list[str]) -&gt; dict[str, Any]:
+        def resolve_one(name: str, chain: list[str]) -&gt; dict[str, Any]:
             if name in resolved:
                 return resolved[name]
             if name in chain:
-                raise GitlabRunnerError(f&#34;`extends:` circular reference detected: {&#39; -&gt; &#39;.join(chain + [name])}&#34;)
+                raise GitlabRunnerError(f&#34;`extends:` circular reference detected: {&#39; -&gt; &#39;.join([*chain, name])}&#34;)
             if name not in all_jobs:
                 raise GitlabRunnerError(f&#34;`extends:` references unknown job or template: {name!r}&#34;)
 
@@ -643,22 +1030,21 @@ Returns None if value is None or empty.</p></div>
 
             merged: dict[str, Any] = {}
             for parent in parents:
-                parent_resolved = _resolve_one(parent, chain + [name])
-                merged = self._deep_merge(merged, parent_resolved)
+                parent_resolved = resolve_one(parent, [*chain, name])
+                merged = self.deep_merge(merged, parent_resolved)
 
-            resolved[name] = self._deep_merge(merged, job_data)
+            resolved[name] = self.deep_merge(merged, job_data)
             return resolved[name]
 
         for name in list(all_jobs):
-            _resolve_one(name, [])
+            resolve_one(name, [])
 
-        for name, data in resolved.items():
-            raw_config[name] = data
+        raw_config.update(resolved)
 
         return raw_config
 
     @staticmethod
-    def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -&gt; dict[str, Any]:
+    def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -&gt; dict[str, Any]:
         &#34;&#34;&#34;Deep-merge *overlay* on top of *base*.
 
         Dicts are merged recursively. All other types (lists, scalars) are
@@ -675,33 +1061,112 @@ Returns None if value is None or empty.</p></div>
         result = base.copy()
         for key, value in overlay.items():
             if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = PipelineProcessor._deep_merge(result[key], value)
+                result[key] = PipelineProcessor.deep_merge(result[key], value)
             else:
                 result[key] = value
         return result
 
-    def _process_default_config(self, default_data: dict[str, Any]) -&gt; DefaultConfig:
+    def process_default_config(self, raw_config: dict[str, Any]) -&gt; DefaultConfig:
         &#34;&#34;&#34;
-        Process default configuration block.
+        Process the ``default:`` block and its older top-level equivalents.
 
         Args:
-            default_data: The default configuration dictionary.
+            raw_config: The whole configuration; ``default: before_script`` wins
+                over a top-level ``before_script``, and likewise ``after_script``.
 
         Returns:
             A DefaultConfig object.
         &#34;&#34;&#34;
+        default_data = raw_config.get(&#34;default&#34;) or {}
         return DefaultConfig(
-            before_script=self._ensure_list(default_data.get(&#34;before_script&#34;, [])),
-            after_script=self._ensure_list(default_data.get(&#34;after_script&#34;, [])),
-            variables=default_data.get(&#34;variables&#34;, {}),
+            before_script=self.ensure_list(default_data.get(&#34;before_script&#34;, raw_config.get(&#34;before_script&#34;))),
+            after_script=self.ensure_list(default_data.get(&#34;after_script&#34;, raw_config.get(&#34;after_script&#34;))),
+            variables=normalize_variables(default_data.get(&#34;variables&#34;)),
         )
 
-    def _process_job(
+    # GitLab allows at most 4 cache entries per job and 2 files per key.
+    MAX_CACHE_ENTRIES = 4
+    MAX_CACHE_KEY_FILES = 2
+
+    @classmethod
+    def parse_cache_entries(cls, raw: Any) -&gt; list[CacheConfig]:
+        &#34;&#34;&#34;Parse a raw ``cache:`` block into a list of :class:`CacheConfig`.
+
+        Accepts a single mapping or a list of mappings (GitLab caps the list
+        at four entries; extras are dropped).  ``cache: []`` / ``cache: {}``
+        disable caching and yield an empty list.  Entries without ``paths:``
+        are skipped — there is nothing to cache.  Unsupported sub-keys such
+        as ``untracked:`` or ``fallback_keys:`` are ignored here; the
+        capability checker surfaces a WARNING for them.
+        &#34;&#34;&#34;
+        if isinstance(raw, dict):
+            entries: list[Any] = [raw]
+        elif isinstance(raw, list):
+            if len(raw) &gt; cls.MAX_CACHE_ENTRIES:
+                safe_print(
+                    f&#34;⚠️  cache: defines {len(raw)} entries but GitLab allows at most {cls.MAX_CACHE_ENTRIES} — extra entries are ignored.&#34;
+                )
+            entries = raw[: cls.MAX_CACHE_ENTRIES]
+        else:
+            return []
+
+        result: list[CacheConfig] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            paths_val = entry.get(&#34;paths&#34;, [])
+            paths = [str(p) for p in paths_val if isinstance(p, str)] if isinstance(paths_val, list) else []
+            if not paths:
+                continue
+
+            key: str | None = None
+            key_files: list[str] = []
+            key_prefix = &#34;&#34;
+            key_raw = entry.get(&#34;key&#34;)
+            if isinstance(key_raw, str):
+                key = key_raw
+            elif isinstance(key_raw, (int, float)):
+                key = str(key_raw)
+            elif isinstance(key_raw, dict):
+                files_val = key_raw.get(&#34;files&#34;, [])
+                if isinstance(files_val, list):
+                    files = [str(f) for f in files_val if isinstance(f, str)]
+                    if len(files) &gt; cls.MAX_CACHE_KEY_FILES:
+                        safe_print(
+                            f&#34;⚠️  cache: key: files: lists {len(files)} files but GitLab allows at most {cls.MAX_CACHE_KEY_FILES} — extra files are ignored.&#34;
+                        )
+                    key_files = files[: cls.MAX_CACHE_KEY_FILES]
+                prefix_val = key_raw.get(&#34;prefix&#34;)
+                if isinstance(prefix_val, str):
+                    key_prefix = prefix_val
+
+            policy = entry.get(&#34;policy&#34;, &#34;pull-push&#34;)
+            if policy not in {&#34;pull-push&#34;, &#34;pull&#34;, &#34;push&#34;}:
+                policy = &#34;pull-push&#34;
+
+            when = entry.get(&#34;when&#34;, &#34;on_success&#34;)
+            if when not in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;}:
+                when = &#34;on_success&#34;
+
+            result.append(
+                CacheConfig(
+                    paths=paths,
+                    key=key,
+                    key_files=key_files,
+                    key_prefix=key_prefix,
+                    policy=policy,
+                    when=when,
+                )
+            )
+        return result
+
+    def process_job(
         self,
         name: str,
         job_data: dict[str, Any],
         default: DefaultConfig,
         global_vars: dict[str, str],
+        global_cache: list[CacheConfig] | None = None,
     ) -&gt; JobConfig:
         &#34;&#34;&#34;
         Process a single job configuration.
@@ -711,6 +1176,8 @@ Returns None if value is None or empty.</p></div>
             job_data: The job configuration dictionary.
             default: The default configuration.
             global_vars: Global environment variables.
+            global_cache: Parsed top-level/default ``cache:`` entries used
+                when the job does not define its own ``cache:`` key.
 
         Returns:
             A JobConfig object.
@@ -719,16 +1186,16 @@ Returns None if value is None or empty.</p></div>
         variables: dict[str, str] = {}
         variables.update(global_vars)
         variables.update(default.variables)
-        variables.update(job_data.get(&#34;variables&#34;, {}))
+        variables.update(normalize_variables(job_data.get(&#34;variables&#34;)))
 
-        # Scripts: job overrides default
-        before_script = self._ensure_list(job_data.get(&#34;before_script&#34;, []))
-        if not before_script:
-            before_script = default.before_script
-
-        after_script = self._ensure_list(job_data.get(&#34;after_script&#34;, []))
-        if not after_script:
-            after_script = default.after_script
+        # Scripts: a job-level key replaces the default, even when it is an empty list
+        before_script, after_script = (
+            default_value if job_data.get(key) is None else self.ensure_list(job_data[key])
+            for key, default_value in (
+                (&#34;before_script&#34;, default.before_script),
+                (&#34;after_script&#34;, default.after_script),
+            )
+        )
 
         # GitLab-aligned retry parsing
         retry_cfg = job_data.get(&#34;retry&#34;, 0)
@@ -741,17 +1208,17 @@ Returns None if value is None or empty.</p></div>
         elif isinstance(retry_cfg, dict):
             # GitLab uses &#34;max&#34;
             retry_max = int(retry_cfg.get(&#34;max&#34;, 0) or 0)
-            _when = retry_cfg.get(&#34;when&#34;, [])
-            if isinstance(_when, str):
-                retry_when = [_when]
-            elif isinstance(_when, list):
-                retry_when = [str(x) for x in _when if isinstance(x, (str, int))]
+            when_val = retry_cfg.get(&#34;when&#34;, [])
+            if isinstance(when_val, str):
+                retry_when = [when_val]
+            elif isinstance(when_val, list):
+                retry_when = [str(x) for x in when_val if isinstance(x, (str, int))]
 
-            _codes = retry_cfg.get(&#34;exit_codes&#34;, [])
-            if isinstance(_codes, int):
-                retry_exit_codes = [int(_codes)]
-            elif isinstance(_codes, list):
-                retry_exit_codes = [int(c) for c in _codes if isinstance(c, (int, str)) and str(c).isdigit()]
+            codes_val = retry_cfg.get(&#34;exit_codes&#34;, [])
+            if isinstance(codes_val, int):
+                retry_exit_codes = [int(codes_val)]
+            elif isinstance(codes_val, list):
+                retry_exit_codes = [int(c) for c in codes_val if isinstance(c, (int, str)) and str(c).isdigit()]
 
         # GitLab-aligned allow_failure parsing
         af_cfg = job_data.get(&#34;allow_failure&#34;, False)
@@ -762,21 +1229,14 @@ Returns None if value is None or empty.</p></div>
             allow_failure = af_cfg
         elif isinstance(af_cfg, dict):
             allow_failure = True
-            _codes = af_cfg.get(&#34;exit_codes&#34;, [])
-            if isinstance(_codes, int):
-                allow_failure_exit_codes = [int(_codes)]
-            elif isinstance(_codes, list):
-                allow_failure_exit_codes = [int(c) for c in _codes if isinstance(c, (int, str)) and str(c).isdigit()]
+            codes_val = af_cfg.get(&#34;exit_codes&#34;, [])
+            if isinstance(codes_val, int):
+                allow_failure_exit_codes = [int(codes_val)]
+            elif isinstance(codes_val, list):
+                allow_failure_exit_codes = [int(c) for c in codes_val if isinstance(c, (int, str)) and str(c).isdigit()]
 
         # needs: DAG dependencies
-        needs_raw = job_data.get(&#34;needs&#34;, [])
-        needs: list[str] = []
-        if isinstance(needs_raw, list):
-            for item in needs_raw:
-                if isinstance(item, str):
-                    needs.append(item)
-                elif isinstance(item, dict) and &#34;job&#34; in item:
-                    needs.append(str(item[&#34;job&#34;]))
+        needs, needs_without_artifacts = parse_needs(job_data.get(&#34;needs&#34;))
 
         # timeout: maximum seconds the job may run
         timeout = parse_duration(job_data.get(&#34;timeout&#34;))
@@ -787,76 +1247,62 @@ Returns None if value is None or empty.</p></div>
         artifacts_dotenv: str | None = None
         artifacts_raw = job_data.get(&#34;artifacts&#34;, {})
         if isinstance(artifacts_raw, dict):
-            _paths = artifacts_raw.get(&#34;paths&#34;, [])
-            if isinstance(_paths, list):
-                artifacts_paths = [str(p) for p in _paths if isinstance(p, str)]
-            _when = artifacts_raw.get(&#34;when&#34;, &#34;on_success&#34;)
-            if _when in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;}:
-                artifacts_when = _when
+            paths_val = artifacts_raw.get(&#34;paths&#34;, [])
+            if isinstance(paths_val, list):
+                artifacts_paths = [str(p) for p in paths_val if isinstance(p, str)]
+            when_val = artifacts_raw.get(&#34;when&#34;, &#34;on_success&#34;)
+            if when_val in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;}:
+                artifacts_when = when_val
             # artifacts: reports: dotenv: — pipeline variable passing via dotenv file
-            _reports = artifacts_raw.get(&#34;reports&#34;, {})
-            if isinstance(_reports, dict):
-                _dotenv = _reports.get(&#34;dotenv&#34;)
-                if isinstance(_dotenv, str) and _dotenv:
-                    artifacts_dotenv = _dotenv
-                elif isinstance(_dotenv, list) and _dotenv:
+            reports_val = artifacts_raw.get(&#34;reports&#34;, {})
+            if isinstance(reports_val, dict):
+                dotenv_val = reports_val.get(&#34;dotenv&#34;)
+                if isinstance(dotenv_val, str) and dotenv_val:
+                    artifacts_dotenv = dotenv_val
+                elif isinstance(dotenv_val, list) and dotenv_val:
                     # GitLab accepts a list; we take the first entry
-                    artifacts_dotenv = str(_dotenv[0])
+                    artifacts_dotenv = str(dotenv_val[0])
+
+        # cache: job-level cache overrides the top-level default wholesale
+        # (no merge, matching GitLab); cache: [] / cache: {} disables.
+        cache = (
+            self.parse_cache_entries(job_data.get(&#34;cache&#34;))
+            if &#34;cache&#34; in job_data
+            else list(global_cache) if global_cache else []
+        )
 
         # dependencies: None means &#34;inherit all&#34; (GitLab default)
         dependencies: list[str] | None = None
         deps_raw = job_data.get(&#34;dependencies&#34;)
         if deps_raw is not None:
-            if isinstance(deps_raw, list):
-                dependencies = [str(d) for d in deps_raw if isinstance(d, (str, int))]
-            else:
-                dependencies = []
+            dependencies = [str(d) for d in deps_raw if isinstance(d, (str, int))] if isinstance(deps_raw, list) else []
 
         # rules: conditional execution
-        rules_raw = job_data.get(&#34;rules&#34;, [])
-        rules: list[RuleConfig] = []
-        if isinstance(rules_raw, list):
-            for r in rules_raw:
-                if isinstance(r, dict):
-                    rule_needs: list[str] | None = None
-                    if &#34;needs&#34; in r:
-                        rule_needs = []
-                        _rn = r[&#34;needs&#34;]
-                        if isinstance(_rn, list):
-                            for item in _rn:
-                                if isinstance(item, str):
-                                    rule_needs.append(item)
-                                elif isinstance(item, dict) and &#34;job&#34; in item:
-                                    rule_needs.append(str(item[&#34;job&#34;]))
+        rules = parse_rule_configs(job_data.get(&#34;rules&#34;, []))
 
-                    rule_exists: list[str] | None = None
-                    if &#34;exists&#34; in r:
-                        _ex = r[&#34;exists&#34;]
-                        if isinstance(_ex, list):
-                            rule_exists = [str(p) for p in _ex]
-                        elif isinstance(_ex, str):
-                            rule_exists = [_ex]
-
-                    rules.append(
-                        RuleConfig(
-                            if_expr=r.get(&#34;if&#34;),
-                            when=r.get(&#34;when&#34;),
-                            allow_failure=r.get(&#34;allow_failure&#34;),
-                            variables=r.get(&#34;variables&#34;, {}),
-                            needs=rule_needs,
-                            exists=rule_exists,
-                        )
-                    )
+        # only/except and other keywords that decide whether the job may run at all
+        only_refs, only_problems = parse_ref_filter(job_data.get(&#34;only&#34;), &#34;only&#34;)
+        except_refs, except_problems = parse_ref_filter(job_data.get(&#34;except&#34;), &#34;except&#34;)
+        unsupported = [*only_problems, *except_problems]
+        if &#34;trigger&#34; in job_data:
+            unsupported.append(&#34;trigger&#34;)
 
         # when keyword
         when = job_data.get(&#34;when&#34;, &#34;on_success&#34;)
         if when not in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;, &#34;manual&#34;, &#34;never&#34;, &#34;delayed&#34;}:
             when = &#34;on_success&#34;
+        if when == &#34;delayed&#34;:
+            # GitLab honours `start_in:` and waits before launching. Bitrab has
+            # no scheduler so we run it immediately as on_success — flag it so
+            # users don&#39;t think their deploy gate is doing anything.
+            start_in = job_data.get(&#34;start_in&#34;)
+            extra = f&#34; (start_in={start_in!r})&#34; if start_in else &#34;&#34;
+            safe_print(f&#34;⚠️  Job &#39;{name}&#39; uses when: delayed{extra} — bitrab ignores start_in and runs it immediately.&#34;)
 
         return JobConfig(
             name=name,
             stage=job_data.get(&#34;stage&#34;, &#34;test&#34;),
-            script=self._ensure_list(job_data.get(&#34;script&#34;, [])),
+            script=self.ensure_list(job_data.get(&#34;script&#34;, [])),
             variables=variables,
             before_script=before_script,
             after_script=after_script,
@@ -868,14 +1314,20 @@ Returns None if value is None or empty.</p></div>
             when=when,
             rules=rules,
             needs=needs,
+            needs_without_artifacts=needs_without_artifacts,
             timeout=timeout,
             artifacts_paths=artifacts_paths,
             artifacts_when=artifacts_when,
             artifacts_dotenv=artifacts_dotenv,
             dependencies=dependencies,
+            cache=cache,
+            only_refs=only_refs,
+            except_refs=except_refs,
+            unsupported=unsupported,
+            resource_group=(str(job_data[&#34;resource_group&#34;]) if job_data.get(&#34;resource_group&#34;) is not None else None),
         )
 
-    def _expand_parallel_jobs(
+    def expand_parallel_jobs(
         self,
         jobs: list[JobConfig],
         raw_config: dict[str, Any],
@@ -930,11 +1382,11 @@ Returns None if value is None or empty.</p></div>
                     for key in keys:
                         val = entry[key]
                         if isinstance(val, list):
-                            value_lists.append([str(v) for v in val])
+                            value_lists.append([stringify_variable(v) for v in val])
                         else:
-                            value_lists.append([str(val)])
+                            value_lists.append([stringify_variable(val)])
                     for combo in itertools.product(*value_lists):
-                        all_combos.append(dict(zip(keys, combo)))
+                        all_combos.append(dict(zip(keys, combo, strict=False)))
 
                 if not all_combos:
                     expanded.append(job)
@@ -963,7 +1415,7 @@ Returns None if value is None or empty.</p></div>
         return expanded
 
     @staticmethod
-    def _resolve_expanded_needs(jobs: list[JobConfig]) -&gt; list[JobConfig]:
+    def resolve_expanded_needs(jobs: list[JobConfig]) -&gt; list[JobConfig]:
         &#34;&#34;&#34;Rewrite ``needs`` entries that reference a job that was expanded by ``parallel:``.
 
         If job A has ``needs: [B]`` but B was expanded into ``B 1/3``, ``B 2/3``,
@@ -997,64 +1449,362 @@ Returns None if value is None or empty.</p></div>
         if not expanded_map:
             return jobs
 
-        for job in jobs:
-            # Resolve needs
-            if job.needs:
-                new_needs: list[str] = []
-                for dep in job.needs:
-                    if dep in existing_names:
-                        new_needs.append(dep)
-                    elif dep in expanded_map:
-                        new_needs.extend(expanded_map[dep])
-                    else:
-                        new_needs.append(dep)
-                job.needs = new_needs
+        def resolve(names: list[str]) -&gt; list[str]:
+            resolved: list[str] = []
+            for name in names:
+                if name not in existing_names and name in expanded_map:
+                    resolved.extend(expanded_map[name])
+                else:
+                    resolved.append(name)
+            return resolved
 
-            # Resolve dependencies (artifact injection)
+        for job in jobs:
+            if job.needs is not None:
+                job.needs = resolve(job.needs)
+                job.needs_without_artifacts = resolve(job.needs_without_artifacts)
             if job.dependencies is not None:
-                new_deps: list[str] = []
-                for dep in job.dependencies:
-                    if dep in existing_names:
-                        new_deps.append(dep)
-                    elif dep in expanded_map:
-                        new_deps.extend(expanded_map[dep])
-                    else:
-                        new_deps.append(dep)
-                job.dependencies = new_deps
+                job.dependencies = resolve(job.dependencies)
+            for rule in job.rules:
+                if rule.needs is not None:
+                    rule.needs = resolve(rule.needs)
+                    rule.needs_without_artifacts = resolve(rule.needs_without_artifacts)
 
         return jobs
 
-    def _ensure_list(self, value: Union[str, list[str]]) -&gt; list[str]:
+    def ensure_list(self, value: Any) -&gt; list[str]:
         &#34;&#34;&#34;
-        Ensure a value is a list of strings.
+        Ensure a script value is a flat list.
 
         Args:
-            value: The value to ensure.
+            value: A string, or a list that may contain nested lists (YAML
+                anchors used as list items produce those).
 
         Returns:
-            A list of strings.
+            The commands in order.
         &#34;&#34;&#34;
         if isinstance(value, str):
             return [value]
         if isinstance(value, list):
-            return value
+            return [
+                command for item in value for command in (self.ensure_list(item) if isinstance(item, list) else [item])
+            ]
         return []</code></pre>
 </details>
 <div class="desc"><p>Processes raw configuration into structured pipeline configuration.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>RESERVED_KEYWORDS</code></strong></dt>
 <dd>Reserved keywords in GitLab CI configuration.</dd>
 </dl></div>
 <h3>Class variables</h3>
 <dl>
+<dt id="bitrab.plan.PipelineProcessor.DEFAULT_STAGES"><code class="name">var <span class="ident">DEFAULT_STAGES</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.FIRST_STAGE"><code class="name">var <span class="ident">FIRST_STAGE</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.LAST_STAGE"><code class="name">var <span class="ident">LAST_STAGE</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.MAX_CACHE_ENTRIES"><code class="name">var <span class="ident">MAX_CACHE_ENTRIES</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.MAX_CACHE_KEY_FILES"><code class="name">var <span class="ident">MAX_CACHE_KEY_FILES</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 <dt id="bitrab.plan.PipelineProcessor.RESERVED_KEYWORDS"><code class="name">var <span class="ident">RESERVED_KEYWORDS</span></code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 </dl>
+<h3>Static methods</h3>
+<dl>
+<dt id="bitrab.plan.PipelineProcessor.deep_merge"><code class="name flex">
+<span>def <span class="ident">deep_merge</span></span>(<span>base: dict[str, Any], overlay: dict[str, Any]) ‑> dict[str, typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -&gt; dict[str, Any]:
+    &#34;&#34;&#34;Deep-merge *overlay* on top of *base*.
+
+    Dicts are merged recursively. All other types (lists, scalars) are
+    fully replaced by the overlay value, matching GitLab ``extends:``
+    semantics where a child list completely replaces the parent list.
+
+    Args:
+        base: The base dictionary.
+        overlay: The overlay dictionary whose values take precedence.
+
+    Returns:
+        A new merged dictionary.
+    &#34;&#34;&#34;
+    result = base.copy()
+    for key, value in overlay.items():
+        if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+            result[key] = PipelineProcessor.deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result</code></pre>
+</details>
+<div class="desc"><p>Deep-merge <em>overlay</em> on top of <em>base</em>.</p>
+<p>Dicts are merged recursively. All other types (lists, scalars) are
+fully replaced by the overlay value, matching GitLab <code>extends:</code>
+semantics where a child list completely replaces the parent list.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>base</code></strong></dt>
+<dd>The base dictionary.</dd>
+<dt><strong><code>overlay</code></strong></dt>
+<dd>The overlay dictionary whose values take precedence.</dd>
+</dl>
+<p>Returns
+-----=
+A new merged dictionary.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.parse_cache_entries"><code class="name flex">
+<span>def <span class="ident">parse_cache_entries</span></span>(<span>raw: Any) ‑> list[<a title="bitrab.models.pipeline.CacheConfig" href="models/pipeline.html#bitrab.models.pipeline.CacheConfig">CacheConfig</a>]</span>
+</code></dt>
+<dd>
+<div class="desc"><p>Parse a raw <code>cache:</code> block into a list of :class:<code>CacheConfig</code>.</p>
+<p>Accepts a single mapping or a list of mappings (GitLab caps the list
+at four entries; extras are dropped).
+<code>cache: []</code> / <code>cache: {}</code>
+disable caching and yield an empty list.
+Entries without <code>paths:</code>
+are skipped — there is nothing to cache.
+Unsupported sub-keys such
+as <code>untracked:</code> or <code>fallback_keys:</code> are ignored here; the
+capability checker surfaces a WARNING for them.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.resolve_expanded_needs"><code class="name flex">
+<span>def <span class="ident">resolve_expanded_needs</span></span>(<span>jobs: list[JobConfig]) ‑> list[<a title="bitrab.models.pipeline.JobConfig" href="models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def resolve_expanded_needs(jobs: list[JobConfig]) -&gt; list[JobConfig]:
+    &#34;&#34;&#34;Rewrite ``needs`` entries that reference a job that was expanded by ``parallel:``.
+
+    If job A has ``needs: [B]`` but B was expanded into ``B 1/3``, ``B 2/3``,
+    ``B 3/3``, then A&#39;s needs list is rewritten to depend on all three
+    expanded instances.  References that match an existing job name are left
+    unchanged.
+    &#34;&#34;&#34;
+    existing_names = {j.name for j in jobs}
+
+    # Build a map: original_name -&gt; list of expanded names
+    # Expanded jobs have parallel_total &gt; 0 and their name differs from
+    # the original.  We derive the original name by stripping the suffix.
+    expanded_map: dict[str, list[str]] = {}
+    for job in jobs:
+        if job.parallel_total &gt; 0:
+            # Parallel: N pattern: &#34;original N/N&#34;
+            # Matrix pattern: &#34;original: [KEY=VAL]&#34;
+            # We need the original name. We can infer it:
+            #   - For &#34;name K/N&#34;: everything before &#34; K/N&#34;
+            #   - For &#34;name: [...]&#34;: everything before &#34;: [&#34;
+            if &#34;: [&#34; in job.name:
+                orig = job.name.split(&#34;: [&#34;)[0]
+            elif &#34;/&#34; in job.name:
+                # &#34;original 1/3&#34; -&gt; strip &#34; 1/3&#34;
+                parts = job.name.rsplit(&#34; &#34;, 1)
+                orig = parts[0] if len(parts) == 2 and &#34;/&#34; in parts[1] else job.name
+            else:
+                continue
+            expanded_map.setdefault(orig, []).append(job.name)
+
+    if not expanded_map:
+        return jobs
+
+    def resolve(names: list[str]) -&gt; list[str]:
+        resolved: list[str] = []
+        for name in names:
+            if name not in existing_names and name in expanded_map:
+                resolved.extend(expanded_map[name])
+            else:
+                resolved.append(name)
+        return resolved
+
+    for job in jobs:
+        if job.needs is not None:
+            job.needs = resolve(job.needs)
+            job.needs_without_artifacts = resolve(job.needs_without_artifacts)
+        if job.dependencies is not None:
+            job.dependencies = resolve(job.dependencies)
+        for rule in job.rules:
+            if rule.needs is not None:
+                rule.needs = resolve(rule.needs)
+                rule.needs_without_artifacts = resolve(rule.needs_without_artifacts)
+
+    return jobs</code></pre>
+</details>
+<div class="desc"><p>Rewrite <code>needs</code> entries that reference a job that was expanded by <code>parallel:</code>.</p>
+<p>If job A has <code>needs: [B]</code> but B was expanded into <code>B 1/3</code>, <code>B 2/3</code>,
+<code>B 3/3</code>, then A's needs list is rewritten to depend on all three
+expanded instances.
+References that match an existing job name are left
+unchanged.</p></div>
+</dd>
+</dl>
 <h3>Methods</h3>
 <dl>
+<dt id="bitrab.plan.PipelineProcessor.ensure_list"><code class="name flex">
+<span>def <span class="ident">ensure_list</span></span>(<span>self, value: Any) ‑> list[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def ensure_list(self, value: Any) -&gt; list[str]:
+    &#34;&#34;&#34;
+    Ensure a script value is a flat list.
+
+    Args:
+        value: A string, or a list that may contain nested lists (YAML
+            anchors used as list items produce those).
+
+    Returns:
+        The commands in order.
+    &#34;&#34;&#34;
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [
+            command for item in value for command in (self.ensure_list(item) if isinstance(item, list) else [item])
+        ]
+    return []</code></pre>
+</details>
+<div class="desc"><p>Ensure a script value is a flat list.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>value</code></strong></dt>
+<dd>A string, or a list that may contain nested lists (YAML
+anchors used as list items produce those).</dd>
+</dl>
+<p>Returns
+-----=
+The commands in order.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.expand_parallel_jobs"><code class="name flex">
+<span>def <span class="ident">expand_parallel_jobs</span></span>(<span>self, jobs: list[JobConfig], raw_config: dict[str, Any]) ‑> list[<a title="bitrab.models.pipeline.JobConfig" href="models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def expand_parallel_jobs(
+    self,
+    jobs: list[JobConfig],
+    raw_config: dict[str, Any],
+) -&gt; list[JobConfig]:
+    &#34;&#34;&#34;Expand jobs that use ``parallel: N`` or ``parallel: matrix:`` into multiple jobs.
+
+    GitLab CI semantics:
+    - ``parallel: N`` creates N copies named ``job_name N/N`` with
+      ``CI_NODE_INDEX`` (1-based) and ``CI_NODE_TOTAL`` set.
+    - ``parallel: matrix: [...]`` computes the Cartesian product of the
+      variable lists and creates one job per combination, named
+      ``job_name: [VAR1=val1, VAR2=val2]``.
+    &#34;&#34;&#34;
+    expanded: list[JobConfig] = []
+
+    for job in jobs:
+        raw_job = raw_config.get(job.name, {})
+        parallel_raw = raw_job.get(&#34;parallel&#34;) if isinstance(raw_job, dict) else None
+
+        if parallel_raw is None:
+            expanded.append(job)
+            continue
+
+        if isinstance(parallel_raw, int):
+            # parallel: N — create N copies
+            n = max(1, min(parallel_raw, 200))
+            for idx in range(1, n + 1):
+                clone = dataclasses.replace(
+                    job,
+                    name=f&#34;{job.name} {idx}/{n}&#34;,
+                    parallel_total=n,
+                    parallel_index=idx,
+                    variables={**job.variables, &#34;CI_NODE_INDEX&#34;: str(idx), &#34;CI_NODE_TOTAL&#34;: str(n)},
+                )
+                expanded.append(clone)
+
+        elif isinstance(parallel_raw, dict) and &#34;matrix&#34; in parallel_raw:
+            matrix_entries = parallel_raw[&#34;matrix&#34;]
+            if not isinstance(matrix_entries, list):
+                expanded.append(job)
+                continue
+
+            # Each matrix entry is a dict where values can be scalars or lists.
+            # We compute the Cartesian product within each entry, then concatenate
+            # all entries to get the full set of combinations.
+            all_combos: list[dict[str, str]] = []
+            for entry in matrix_entries:
+                if not isinstance(entry, dict):
+                    continue
+                keys = sorted(entry.keys())
+                value_lists: list[list[str]] = []
+                for key in keys:
+                    val = entry[key]
+                    if isinstance(val, list):
+                        value_lists.append([stringify_variable(v) for v in val])
+                    else:
+                        value_lists.append([stringify_variable(val)])
+                for combo in itertools.product(*value_lists):
+                    all_combos.append(dict(zip(keys, combo, strict=False)))
+
+            if not all_combos:
+                expanded.append(job)
+                continue
+
+            total = len(all_combos)
+            for idx, matrix_combo in enumerate(all_combos, 1):
+                # GitLab names matrix jobs as: &#34;job_name: [K1=V1, K2=V2]&#34;
+                label = &#34;, &#34;.join(f&#34;{k}={v}&#34; for k, v in sorted(matrix_combo.items()))
+                clone = dataclasses.replace(
+                    job,
+                    name=f&#34;{job.name}: [{label}]&#34;,
+                    parallel_total=total,
+                    parallel_index=idx,
+                    variables={
+                        **job.variables,
+                        **matrix_combo,
+                        &#34;CI_NODE_INDEX&#34;: str(idx),
+                        &#34;CI_NODE_TOTAL&#34;: str(total),
+                    },
+                )
+                expanded.append(clone)
+        else:
+            expanded.append(job)
+
+    return expanded</code></pre>
+</details>
+<div class="desc"><p>Expand jobs that use <code>parallel: N</code> or <code>parallel: matrix:</code> into multiple jobs.</p>
+<p>GitLab CI semantics:
+- <code>parallel: N</code> creates N copies named <code>job_name N/N</code> with
+<code>CI_NODE_INDEX</code> (1-based) and <code>CI_NODE_TOTAL</code> set.
+- <code>parallel: matrix: [...]</code> computes the Cartesian product of the
+variable lists and creates one job per combination, named
+<code>job_name: [VAR1=val1, VAR2=val2]</code>.</p></div>
+</dd>
 <dt id="bitrab.plan.PipelineProcessor.process_config"><code class="name flex">
 <span>def <span class="ident">process_config</span></span>(<span>self, raw_config: dict[str, Any]) ‑> <a title="bitrab.models.pipeline.PipelineConfig" href="models/pipeline.html#bitrab.models.pipeline.PipelineConfig">PipelineConfig</a></span>
 </code></dt>
@@ -1077,36 +1827,403 @@ Returns None if value is None or empty.</p></div>
     raw_config = copy.deepcopy(raw_config)
 
     # Resolve extends: directives before building job objects
-    raw_config = self._resolve_extends(raw_config)
+    raw_config = self.resolve_extends(raw_config)
 
     # Extract global configuration
-    stages = raw_config.get(&#34;stages&#34;, [&#34;test&#34;])
-    global_variables = raw_config.get(&#34;variables&#34;, {})
-    default_config = self._process_default_config(raw_config.get(&#34;default&#34;, {}))
+    global_variables = normalize_variables(raw_config.get(&#34;variables&#34;))
+    default_config = self.process_default_config(raw_config)
+
+    # Default cache: `default: cache:` wins over the (older) top-level
+    # `cache:` alias; both act as the per-job default that a job-level
+    # `cache:` overrides wholesale.
+    raw_default = raw_config.get(&#34;default&#34;, {})
+    raw_cache = raw_default.get(&#34;cache&#34;) if isinstance(raw_default, dict) and &#34;cache&#34; in raw_default else None
+    if raw_cache is None:
+        raw_cache = raw_config.get(&#34;cache&#34;)
+    global_cache = self.parse_cache_entries(raw_cache)
 
     # Process jobs — skip reserved keywords and hidden templates (`.name`)
     jobs = []
     for name, job_data in raw_config.items():
         if name not in self.RESERVED_KEYWORDS and not name.startswith(&#34;.&#34;) and isinstance(job_data, dict):
-            job = self._process_job(name, job_data, default_config, global_variables)
+            job = self.process_job(name, job_data, default_config, global_variables, global_cache=global_cache)
             jobs.append(job)
 
+    stages = self.resolve_stages(raw_config.get(&#34;stages&#34;), jobs)
+
     # Expand parallel: N and parallel: matrix: directives
-    jobs = self._expand_parallel_jobs(jobs, raw_config)
+    jobs = self.expand_parallel_jobs(jobs, raw_config)
 
     # Resolve needs references to expanded matrix/parallel jobs
-    jobs = self._resolve_expanded_needs(jobs)
+    jobs = self.resolve_expanded_needs(jobs)
 
     return PipelineConfig(stages=stages, variables=global_variables, default=default_config, jobs=jobs)</code></pre>
 </details>
 <div class="desc"><p>Process raw configuration into structured pipeline config.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>raw_config</code></strong></dt>
 <dd>The raw configuration dictionary.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>A structured PipelineConfig object.</p></div>
+<p>Returns
+-----=
+A structured PipelineConfig object.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.process_default_config"><code class="name flex">
+<span>def <span class="ident">process_default_config</span></span>(<span>self, raw_config: dict[str, Any]) ‑> <a title="bitrab.models.pipeline.DefaultConfig" href="models/pipeline.html#bitrab.models.pipeline.DefaultConfig">DefaultConfig</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def process_default_config(self, raw_config: dict[str, Any]) -&gt; DefaultConfig:
+    &#34;&#34;&#34;
+    Process the ``default:`` block and its older top-level equivalents.
+
+    Args:
+        raw_config: The whole configuration; ``default: before_script`` wins
+            over a top-level ``before_script``, and likewise ``after_script``.
+
+    Returns:
+        A DefaultConfig object.
+    &#34;&#34;&#34;
+    default_data = raw_config.get(&#34;default&#34;) or {}
+    return DefaultConfig(
+        before_script=self.ensure_list(default_data.get(&#34;before_script&#34;, raw_config.get(&#34;before_script&#34;))),
+        after_script=self.ensure_list(default_data.get(&#34;after_script&#34;, raw_config.get(&#34;after_script&#34;))),
+        variables=normalize_variables(default_data.get(&#34;variables&#34;)),
+    )</code></pre>
+</details>
+<div class="desc"><p>Process the <code>default:</code> block and its older top-level equivalents.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>raw_config</code></strong></dt>
+<dd>The whole configuration; <code>default: before_script</code> wins
+over a top-level <code>before_script</code>, and likewise <code>after_script</code>.</dd>
+</dl>
+<p>Returns
+-----=
+A DefaultConfig object.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.process_job"><code class="name flex">
+<span>def <span class="ident">process_job</span></span>(<span>self,<br>name: str,<br>job_data: dict[str, Any],<br>default: DefaultConfig,<br>global_vars: dict[str, str],<br>global_cache: list[CacheConfig] | None = None) ‑> <a title="bitrab.models.pipeline.JobConfig" href="models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def process_job(
+    self,
+    name: str,
+    job_data: dict[str, Any],
+    default: DefaultConfig,
+    global_vars: dict[str, str],
+    global_cache: list[CacheConfig] | None = None,
+) -&gt; JobConfig:
+    &#34;&#34;&#34;
+    Process a single job configuration.
+
+    Args:
+        name: The name of the job.
+        job_data: The job configuration dictionary.
+        default: The default configuration.
+        global_vars: Global environment variables.
+        global_cache: Parsed top-level/default ``cache:`` entries used
+            when the job does not define its own ``cache:`` key.
+
+    Returns:
+        A JobConfig object.
+    &#34;&#34;&#34;
+    # Merge variables with precedence: job &gt; default &gt; global
+    variables: dict[str, str] = {}
+    variables.update(global_vars)
+    variables.update(default.variables)
+    variables.update(normalize_variables(job_data.get(&#34;variables&#34;)))
+
+    # Scripts: a job-level key replaces the default, even when it is an empty list
+    before_script, after_script = (
+        default_value if job_data.get(key) is None else self.ensure_list(job_data[key])
+        for key, default_value in (
+            (&#34;before_script&#34;, default.before_script),
+            (&#34;after_script&#34;, default.after_script),
+        )
+    )
+
+    # GitLab-aligned retry parsing
+    retry_cfg = job_data.get(&#34;retry&#34;, 0)
+    retry_max = 0
+    retry_when: list[str] = []
+    retry_exit_codes: list[int] = []
+
+    if isinstance(retry_cfg, int):
+        retry_max = max(0, int(retry_cfg))
+    elif isinstance(retry_cfg, dict):
+        # GitLab uses &#34;max&#34;
+        retry_max = int(retry_cfg.get(&#34;max&#34;, 0) or 0)
+        when_val = retry_cfg.get(&#34;when&#34;, [])
+        if isinstance(when_val, str):
+            retry_when = [when_val]
+        elif isinstance(when_val, list):
+            retry_when = [str(x) for x in when_val if isinstance(x, (str, int))]
+
+        codes_val = retry_cfg.get(&#34;exit_codes&#34;, [])
+        if isinstance(codes_val, int):
+            retry_exit_codes = [int(codes_val)]
+        elif isinstance(codes_val, list):
+            retry_exit_codes = [int(c) for c in codes_val if isinstance(c, (int, str)) and str(c).isdigit()]
+
+    # GitLab-aligned allow_failure parsing
+    af_cfg = job_data.get(&#34;allow_failure&#34;, False)
+    allow_failure = False
+    allow_failure_exit_codes: list[int] = []
+
+    if isinstance(af_cfg, bool):
+        allow_failure = af_cfg
+    elif isinstance(af_cfg, dict):
+        allow_failure = True
+        codes_val = af_cfg.get(&#34;exit_codes&#34;, [])
+        if isinstance(codes_val, int):
+            allow_failure_exit_codes = [int(codes_val)]
+        elif isinstance(codes_val, list):
+            allow_failure_exit_codes = [int(c) for c in codes_val if isinstance(c, (int, str)) and str(c).isdigit()]
+
+    # needs: DAG dependencies
+    needs, needs_without_artifacts = parse_needs(job_data.get(&#34;needs&#34;))
+
+    # timeout: maximum seconds the job may run
+    timeout = parse_duration(job_data.get(&#34;timeout&#34;))
+
+    # artifacts
+    artifacts_paths: list[str] = []
+    artifacts_when = &#34;on_success&#34;
+    artifacts_dotenv: str | None = None
+    artifacts_raw = job_data.get(&#34;artifacts&#34;, {})
+    if isinstance(artifacts_raw, dict):
+        paths_val = artifacts_raw.get(&#34;paths&#34;, [])
+        if isinstance(paths_val, list):
+            artifacts_paths = [str(p) for p in paths_val if isinstance(p, str)]
+        when_val = artifacts_raw.get(&#34;when&#34;, &#34;on_success&#34;)
+        if when_val in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;}:
+            artifacts_when = when_val
+        # artifacts: reports: dotenv: — pipeline variable passing via dotenv file
+        reports_val = artifacts_raw.get(&#34;reports&#34;, {})
+        if isinstance(reports_val, dict):
+            dotenv_val = reports_val.get(&#34;dotenv&#34;)
+            if isinstance(dotenv_val, str) and dotenv_val:
+                artifacts_dotenv = dotenv_val
+            elif isinstance(dotenv_val, list) and dotenv_val:
+                # GitLab accepts a list; we take the first entry
+                artifacts_dotenv = str(dotenv_val[0])
+
+    # cache: job-level cache overrides the top-level default wholesale
+    # (no merge, matching GitLab); cache: [] / cache: {} disables.
+    cache = (
+        self.parse_cache_entries(job_data.get(&#34;cache&#34;))
+        if &#34;cache&#34; in job_data
+        else list(global_cache) if global_cache else []
+    )
+
+    # dependencies: None means &#34;inherit all&#34; (GitLab default)
+    dependencies: list[str] | None = None
+    deps_raw = job_data.get(&#34;dependencies&#34;)
+    if deps_raw is not None:
+        dependencies = [str(d) for d in deps_raw if isinstance(d, (str, int))] if isinstance(deps_raw, list) else []
+
+    # rules: conditional execution
+    rules = parse_rule_configs(job_data.get(&#34;rules&#34;, []))
+
+    # only/except and other keywords that decide whether the job may run at all
+    only_refs, only_problems = parse_ref_filter(job_data.get(&#34;only&#34;), &#34;only&#34;)
+    except_refs, except_problems = parse_ref_filter(job_data.get(&#34;except&#34;), &#34;except&#34;)
+    unsupported = [*only_problems, *except_problems]
+    if &#34;trigger&#34; in job_data:
+        unsupported.append(&#34;trigger&#34;)
+
+    # when keyword
+    when = job_data.get(&#34;when&#34;, &#34;on_success&#34;)
+    if when not in {&#34;on_success&#34;, &#34;on_failure&#34;, &#34;always&#34;, &#34;manual&#34;, &#34;never&#34;, &#34;delayed&#34;}:
+        when = &#34;on_success&#34;
+    if when == &#34;delayed&#34;:
+        # GitLab honours `start_in:` and waits before launching. Bitrab has
+        # no scheduler so we run it immediately as on_success — flag it so
+        # users don&#39;t think their deploy gate is doing anything.
+        start_in = job_data.get(&#34;start_in&#34;)
+        extra = f&#34; (start_in={start_in!r})&#34; if start_in else &#34;&#34;
+        safe_print(f&#34;⚠️  Job &#39;{name}&#39; uses when: delayed{extra} — bitrab ignores start_in and runs it immediately.&#34;)
+
+    return JobConfig(
+        name=name,
+        stage=job_data.get(&#34;stage&#34;, &#34;test&#34;),
+        script=self.ensure_list(job_data.get(&#34;script&#34;, [])),
+        variables=variables,
+        before_script=before_script,
+        after_script=after_script,
+        retry_max=retry_max,
+        retry_when=retry_when,
+        retry_exit_codes=retry_exit_codes,
+        allow_failure=allow_failure,
+        allow_failure_exit_codes=allow_failure_exit_codes,
+        when=when,
+        rules=rules,
+        needs=needs,
+        needs_without_artifacts=needs_without_artifacts,
+        timeout=timeout,
+        artifacts_paths=artifacts_paths,
+        artifacts_when=artifacts_when,
+        artifacts_dotenv=artifacts_dotenv,
+        dependencies=dependencies,
+        cache=cache,
+        only_refs=only_refs,
+        except_refs=except_refs,
+        unsupported=unsupported,
+        resource_group=(str(job_data[&#34;resource_group&#34;]) if job_data.get(&#34;resource_group&#34;) is not None else None),
+    )</code></pre>
+</details>
+<div class="desc"><p>Process a single job configuration.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>name</code></strong></dt>
+<dd>The name of the job.</dd>
+<dt><strong><code>job_data</code></strong></dt>
+<dd>The job configuration dictionary.</dd>
+<dt><strong><code>default</code></strong></dt>
+<dd>The default configuration.</dd>
+<dt><strong><code>global_vars</code></strong></dt>
+<dd>Global environment variables.</dd>
+<dt><strong><code>global_cache</code></strong></dt>
+<dd>Parsed top-level/default <code>cache:</code> entries used
+when the job does not define its own <code>cache:</code> key.</dd>
+</dl>
+<p>Returns
+-----=
+A JobConfig object.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.resolve_extends"><code class="name flex">
+<span>def <span class="ident">resolve_extends</span></span>(<span>self, raw_config: dict[str, Any]) ‑> dict[str, typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def resolve_extends(self, raw_config: dict[str, Any]) -&gt; dict[str, Any]:
+    &#34;&#34;&#34;Resolve all ``extends:`` directives in *raw_config*.
+
+    GitLab semantics:
+    - ``extends:`` may be a string (single parent) or list (multiple
+      parents; later entries take precedence, child overrides all).
+    - Hidden jobs (keys starting with ``.``) are valid base templates.
+    - Circular references raise ``GitlabRunnerError``.
+    - ``extends:`` is removed from each job after resolution.
+
+    Args:
+        raw_config: The deep-copied configuration dictionary (will be
+            mutated in-place and returned).
+
+    Returns:
+        The same dict with all ``extends:`` chains resolved.
+    &#34;&#34;&#34;
+    # Collect all job-like blocks (real jobs and hidden templates)
+    all_jobs: dict[str, dict[str, Any]] = {
+        name: data
+        for name, data in raw_config.items()
+        if isinstance(data, dict) and name not in self.RESERVED_KEYWORDS
+    }
+
+    resolved: dict[str, dict[str, Any]] = {}
+
+    def resolve_one(name: str, chain: list[str]) -&gt; dict[str, Any]:
+        if name in resolved:
+            return resolved[name]
+        if name in chain:
+            raise GitlabRunnerError(f&#34;`extends:` circular reference detected: {&#39; -&gt; &#39;.join([*chain, name])}&#34;)
+        if name not in all_jobs:
+            raise GitlabRunnerError(f&#34;`extends:` references unknown job or template: {name!r}&#34;)
+
+        job_data = dict(all_jobs[name])
+        parents_raw = job_data.pop(&#34;extends&#34;, None)
+        if parents_raw is None:
+            resolved[name] = job_data
+            return job_data
+
+        parents: list[str] = [parents_raw] if isinstance(parents_raw, str) else list(parents_raw)
+
+        merged: dict[str, Any] = {}
+        for parent in parents:
+            parent_resolved = resolve_one(parent, [*chain, name])
+            merged = self.deep_merge(merged, parent_resolved)
+
+        resolved[name] = self.deep_merge(merged, job_data)
+        return resolved[name]
+
+    for name in list(all_jobs):
+        resolve_one(name, [])
+
+    raw_config.update(resolved)
+
+    return raw_config</code></pre>
+</details>
+<div class="desc"><p>Resolve all <code>extends:</code> directives in <em>raw_config</em>.</p>
+<p>GitLab semantics:
+- <code>extends:</code> may be a string (single parent) or list (multiple
+parents; later entries take precedence, child overrides all).
+- Hidden jobs (keys starting with <code>.</code>) are valid base templates.
+- Circular references raise <code>GitlabRunnerError</code>.
+- <code>extends:</code> is removed from each job after resolution.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>raw_config</code></strong></dt>
+<dd>The deep-copied configuration dictionary (will be
+mutated in-place and returned).</dd>
+</dl>
+<p>Returns
+-----=
+The same dict with all <code>extends:</code> chains resolved.</p></div>
+</dd>
+<dt id="bitrab.plan.PipelineProcessor.resolve_stages"><code class="name flex">
+<span>def <span class="ident">resolve_stages</span></span>(<span>self, declared: Any, jobs: list[JobConfig]) ‑> list[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def resolve_stages(self, declared: Any, jobs: list[JobConfig]) -&gt; list[str]:
+    &#34;&#34;&#34;Return the ordered stage list, rejecting jobs whose stage does not exist.
+
+    Such a job would otherwise never be scheduled, and the run would succeed
+    without it.  Implicit stages are listed only when a job uses them.
+    &#34;&#34;&#34;
+    used = {job.stage for job in jobs}
+    implicit = {self.FIRST_STAGE, self.LAST_STAGE}
+    middle = (
+        [str(stage) for stage in declared if stage not in implicit]
+        if declared
+        else [stage for stage in self.DEFAULT_STAGES if stage in used] or [&#34;test&#34;]
+    )
+
+    available = {*(middle if declared else self.DEFAULT_STAGES), *implicit}
+    for job in jobs:
+        if job.stage not in available:
+            names = &#34;, &#34;.join([self.FIRST_STAGE, *(middle if declared else self.DEFAULT_STAGES), self.LAST_STAGE])
+            raise GitlabRunnerError(
+                f&#34;Job &#39;{job.name}&#39;: stage &#39;{job.stage}&#39; does not exist; available stages are {names}&#34;
+            )
+
+    first = [self.FIRST_STAGE] if self.FIRST_STAGE in used else []
+    last = [self.LAST_STAGE] if self.LAST_STAGE in used else []
+    return [*first, *middle, *last]</code></pre>
+</details>
+<div class="desc"><p>Return the ordered stage list, rejecting jobs whose stage does not exist.</p>
+<p>Such a job would otherwise never be scheduled, and the run would succeed
+without it.
+Implicit stages are listed only when a job uses them.</p></div>
 </dd>
 </dl>
 </dd>
@@ -1125,9 +2242,13 @@ Returns None if value is None or empty.</p></div>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
-<li><code><a title="bitrab.plan.best_efforts_run" href="#bitrab.plan.best_efforts_run">best_efforts_run</a></code></li>
+<li><code><a title="bitrab.plan.apply_workflow_rules" href="#bitrab.plan.apply_workflow_rules">apply_workflow_rules</a></code></li>
 <li><code><a title="bitrab.plan.filter_pipeline" href="#bitrab.plan.filter_pipeline">filter_pipeline</a></code></li>
 <li><code><a title="bitrab.plan.parse_duration" href="#bitrab.plan.parse_duration">parse_duration</a></code></li>
+<li><code><a title="bitrab.plan.parse_needs" href="#bitrab.plan.parse_needs">parse_needs</a></code></li>
+<li><code><a title="bitrab.plan.parse_rule_configs" href="#bitrab.plan.parse_rule_configs">parse_rule_configs</a></code></li>
+<li><code><a title="bitrab.plan.persist_run_log" href="#bitrab.plan.persist_run_log">persist_run_log</a></code></li>
+<li><code><a title="bitrab.plan.reject_unsupported_jobs" href="#bitrab.plan.reject_unsupported_jobs">reject_unsupported_jobs</a></code></li>
 </ul>
 </li>
 <li><h3><a href="#header-classes">Classes</a></h3>
@@ -1141,8 +2262,22 @@ Returns None if value is None or empty.</p></div>
 <li>
 <h4><code><a title="bitrab.plan.PipelineProcessor" href="#bitrab.plan.PipelineProcessor">PipelineProcessor</a></code></h4>
 <ul class="">
+<li><code><a title="bitrab.plan.PipelineProcessor.DEFAULT_STAGES" href="#bitrab.plan.PipelineProcessor.DEFAULT_STAGES">DEFAULT_STAGES</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.FIRST_STAGE" href="#bitrab.plan.PipelineProcessor.FIRST_STAGE">FIRST_STAGE</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.LAST_STAGE" href="#bitrab.plan.PipelineProcessor.LAST_STAGE">LAST_STAGE</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.MAX_CACHE_ENTRIES" href="#bitrab.plan.PipelineProcessor.MAX_CACHE_ENTRIES">MAX_CACHE_ENTRIES</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.MAX_CACHE_KEY_FILES" href="#bitrab.plan.PipelineProcessor.MAX_CACHE_KEY_FILES">MAX_CACHE_KEY_FILES</a></code></li>
 <li><code><a title="bitrab.plan.PipelineProcessor.RESERVED_KEYWORDS" href="#bitrab.plan.PipelineProcessor.RESERVED_KEYWORDS">RESERVED_KEYWORDS</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.deep_merge" href="#bitrab.plan.PipelineProcessor.deep_merge">deep_merge</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.ensure_list" href="#bitrab.plan.PipelineProcessor.ensure_list">ensure_list</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.expand_parallel_jobs" href="#bitrab.plan.PipelineProcessor.expand_parallel_jobs">expand_parallel_jobs</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.parse_cache_entries" href="#bitrab.plan.PipelineProcessor.parse_cache_entries">parse_cache_entries</a></code></li>
 <li><code><a title="bitrab.plan.PipelineProcessor.process_config" href="#bitrab.plan.PipelineProcessor.process_config">process_config</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.process_default_config" href="#bitrab.plan.PipelineProcessor.process_default_config">process_default_config</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.process_job" href="#bitrab.plan.PipelineProcessor.process_job">process_job</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.resolve_expanded_needs" href="#bitrab.plan.PipelineProcessor.resolve_expanded_needs">resolve_expanded_needs</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.resolve_extends" href="#bitrab.plan.PipelineProcessor.resolve_extends">resolve_extends</a></code></li>
+<li><code><a title="bitrab.plan.PipelineProcessor.resolve_stages" href="#bitrab.plan.PipelineProcessor.resolve_stages">resolve_stages</a></code></li>
 </ul>
 </li>
 </ul>

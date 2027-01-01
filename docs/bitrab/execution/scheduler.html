@@ -50,7 +50,7 @@ el.replaceWith(d);
 <dl>
 <dt id="bitrab.execution.scheduler.StageOrchestrator"><code class="flex name class">
 <span>class <span class="ident">StageOrchestrator</span></span>
-<span>(</span><span>job_executor: JobExecutor,<br>maximum_degree_of_parallelism: int | None = None,<br>dry_run: bool = False,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None)</span>
+<span>(</span><span>job_executor: JobExecutor,<br>maximum_degree_of_parallelism: int | None = None,<br>dry_run: bool = False,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None,<br>fingerprints: FingerprintManager | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -72,48 +72,30 @@ el.replaceWith(d);
         mutation_config: MutationConfig | None = None,
         parallel_backend: ParallelBackendConfig | None = None,
         worktree_config: WorktreeConfig | None = None,
+        fingerprints: FingerprintManager | None = None,
     ) -&gt; None:
         self.job_executor = job_executor
-        self._event_collector = EventCollector(inner=_StreamingCallbacks(dry_run=dry_run))
-        self._runner = StagePipelineRunner(
+        self.event_collector = EventCollector(inner=StreamingCallbacks(dry_run=dry_run))
+        self.runner = StagePipelineRunner(
             job_executor=job_executor,
-            callbacks=self._event_collector,
+            callbacks=self.event_collector,
             maximum_degree_of_parallelism=maximum_degree_of_parallelism,
             mutation_config=mutation_config,
             parallel_backend=parallel_backend,
             worktree_config=worktree_config,
+            fingerprints=fingerprints,
         )
-
-    @property
-    def event_collector(self) -&gt; EventCollector:
-        &#34;&#34;&#34;Access the structured event collector for this orchestrator.&#34;&#34;&#34;
-        return self._event_collector
 
     def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
         &#34;&#34;&#34;Execute all jobs in the pipeline, organized by stages.&#34;&#34;&#34;
-        self._runner.execute_pipeline(pipeline)
-        summary = self._event_collector.summary()
-        safe_print(summary.format_text())</code></pre>
+        try:
+            self.runner.execute_pipeline(pipeline)
+        finally:
+            safe_print(self.event_collector.summary().format_text())</code></pre>
 </details>
 <div class="desc"><p>Orchestrates job execution by stages, running jobs within a stage in parallel.</p>
 <p>This is a thin wrapper around :class:<code>StagePipelineRunner</code> with stdout-printing
 callbacks, preserving the original public API.</p></div>
-<h3>Instance variables</h3>
-<dl>
-<dt id="bitrab.execution.scheduler.StageOrchestrator.event_collector"><code class="name">prop <span class="ident">event_collector</span> : EventCollector</code></dt>
-<dd>
-<details class="source">
-<summary>
-<span>Expand source code</span>
-</summary>
-<pre><code class="python">@property
-def event_collector(self) -&gt; EventCollector:
-    &#34;&#34;&#34;Access the structured event collector for this orchestrator.&#34;&#34;&#34;
-    return self._event_collector</code></pre>
-</details>
-<div class="desc"><p>Access the structured event collector for this orchestrator.</p></div>
-</dd>
-</dl>
 <h3>Methods</h3>
 <dl>
 <dt id="bitrab.execution.scheduler.StageOrchestrator.execute_pipeline"><code class="name flex">
@@ -126,13 +108,94 @@ def event_collector(self) -&gt; EventCollector:
 </summary>
 <pre><code class="python">def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
     &#34;&#34;&#34;Execute all jobs in the pipeline, organized by stages.&#34;&#34;&#34;
-    self._runner.execute_pipeline(pipeline)
-    summary = self._event_collector.summary()
-    safe_print(summary.format_text())</code></pre>
+    try:
+        self.runner.execute_pipeline(pipeline)
+    finally:
+        safe_print(self.event_collector.summary().format_text())</code></pre>
 </details>
 <div class="desc"><p>Execute all jobs in the pipeline, organized by stages.</p></div>
 </dd>
 </dl>
+</dd>
+<dt id="bitrab.execution.scheduler.StreamingCallbacks"><code class="flex name class">
+<span>class <span class="ident">StreamingCallbacks</span></span>
+<span>(</span><span>dry_run: bool = False)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class StreamingCallbacks(PipelineCallbacks):
+    &#34;&#34;&#34;Callbacks that print status updates to stdout (original StageOrchestrator behaviour).&#34;&#34;&#34;
+
+    def __init__(self, dry_run: bool = False) -&gt; None:
+        self.dry_run = dry_run
+
+    def on_pipeline_start(self, pipeline: PipelineConfig, max_workers: int) -&gt; None:
+        if self.dry_run:
+            safe_print(&#34;🚀 Starting GitLab CI pipeline dry run&#34;)
+        else:
+            safe_print(&#34;🚀 Starting GitLab CI pipeline execution&#34;)
+        safe_print(f&#34;📋 Stages: {&#39;, &#39;.join(pipeline.stages)}&#34;)
+        safe_print(f&#34;🧠 Parallel workers: {max_workers}&#34;)
+
+    def on_pipeline_complete(self, success: bool) -&gt; None:
+        if success:
+            safe_print(&#34;\n🎉 Pipeline completed successfully!&#34;)
+
+    def on_stage_start(self, stage: str, jobs: list[JobConfig]) -&gt; None:
+        verb = &#34;Previewing&#34; if self.dry_run else &#34;Executing&#34;
+        safe_print(f&#34;\n🎯 {verb} stage: {stage} ({len(jobs)} job(s))&#34;)
+
+    def on_stage_skip(self, stage: str) -&gt; None:
+        safe_print(f&#34;⏭️  Skipping empty stage: {stage}&#34;)
+
+    def on_job_complete(self, outcome: JobOutcome) -&gt; None:
+        if outcome.memoized:
+            if self.dry_run:
+                safe_print(f&#34;↷ Job would be cached (fingerprint match): {outcome.job.name}&#34;)
+            else:
+                safe_print(f&#34;↷ Job cached (fingerprint match, skipped): {outcome.job.name}&#34;)
+        elif outcome.allowed_failure:
+            safe_print(f&#34;⚠️  Job warned (allow_failure): {outcome.job.name}&#34;)
+        elif outcome.success:
+            safe_print(f&#34;✅ Job completed: {outcome.job.name}&#34;)
+        else:
+            safe_print(f&#34;❌ Job failed: {outcome.job.name} -&gt; {outcome.error!r}&#34;)
+
+    def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -&gt; None:
+        failures = [o for o in outcomes if not o.success]
+        if failures:
+            safe_print(&#34;\n🛑 Failures in stage:&#34;, stage)</code></pre>
+</details>
+<div class="desc"><p>Callbacks that print status updates to stdout (original StageOrchestrator behaviour).</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></li>
+</ul>
+<h3>Inherited members</h3>
+<ul class="hlist">
+<li><code><b><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></b></code>:
+<ul class="hlist">
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.enrich_context" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.enrich_context">enrich_context</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func">get_worker_func</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled">is_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer">make_output_writer</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args">make_worker_args</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled">on_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete">on_job_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_start" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_start">on_job_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual">on_pipeline_awaiting_manual</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete">on_pipeline_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start">on_pipeline_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete">on_stage_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip">on_stage_skip</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start">on_stage_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.poll_during_parallel" href="stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.poll_during_parallel">poll_during_parallel</a></code></li>
+</ul>
+</li>
+</ul>
 </dd>
 </dl>
 </section>
@@ -152,9 +215,11 @@ def event_collector(self) -&gt; EventCollector:
 <li>
 <h4><code><a title="bitrab.execution.scheduler.StageOrchestrator" href="#bitrab.execution.scheduler.StageOrchestrator">StageOrchestrator</a></code></h4>
 <ul class="">
-<li><code><a title="bitrab.execution.scheduler.StageOrchestrator.event_collector" href="#bitrab.execution.scheduler.StageOrchestrator.event_collector">event_collector</a></code></li>
 <li><code><a title="bitrab.execution.scheduler.StageOrchestrator.execute_pipeline" href="#bitrab.execution.scheduler.StageOrchestrator.execute_pipeline">execute_pipeline</a></code></li>
 </ul>
+</li>
+<li>
+<h4><code><a title="bitrab.execution.scheduler.StreamingCallbacks" href="#bitrab.execution.scheduler.StreamingCallbacks">StreamingCallbacks</a></code></h4>
 </li>
 </ul>
 </li>

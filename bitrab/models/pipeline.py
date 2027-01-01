@@ -14,6 +14,7 @@ class RuleConfig:
         allow_failure: Override allow_failure if rule matches.
         variables: Variables to inject if rule matches.
         needs: Override needs if rule matches.
+        needs_without_artifacts: The ``needs`` entries marked ``artifacts: false``.
         changes: Project-relative patterns matched against the local git change set.
         compare_to: Optional git ref overriding the local changes baseline for this rule.
     """
@@ -23,6 +24,7 @@ class RuleConfig:
     allow_failure: bool | None = None
     variables: dict[str, str] = field(default_factory=dict)
     needs: list[str] | None = None
+    needs_without_artifacts: list[str] = field(default_factory=list)
     exists: list[str] | None = None
     changes: list[str] | None = None
     compare_to: str | None = None
@@ -94,8 +96,11 @@ class JobConfig:
     # rules: list of conditional rules
     rules: list[RuleConfig] = field(default_factory=list)
 
-    # DAG execution: explicit job dependencies (bypasses stage ordering)
-    needs: list[str] = field(default_factory=list)
+    # DAG execution: explicit job dependencies (bypasses stage ordering).
+    # None = keyword absent, wait for all earlier stages; [] = start immediately.
+    needs: list[str] | None = None
+    # the needs entries marked `artifacts: false`
+    needs_without_artifacts: list[str] = field(default_factory=list)
 
     # timeout: maximum seconds the job may run (None = no limit)
     timeout: float | None = None

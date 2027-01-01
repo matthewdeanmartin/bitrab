@@ -45,6 +45,37 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.watch.collect_watched_paths"><code class="name flex">
+<span>def <span class="ident">collect_watched_paths</span></span>(<span>config_path: Path) ‑> set[pathlib.Path]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def collect_watched_paths(config_path: Path) -&gt; set[Path]:
+    &#34;&#34;&#34;Return the set of local files the config depends on (excluding itself).
+
+    Args:
+        config_path: Resolved absolute path to the root CI config file.
+
+    Returns:
+        Set of resolved absolute Paths for all transitively included local files.
+    &#34;&#34;&#34;
+    loader = ConfigurationLoader(base_path=project_root_for(config_path))
+    return loader.collect_include_paths(config_path)</code></pre>
+</details>
+<div class="desc"><p>Return the set of local files the config depends on (excluding itself).</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>config_path</code></strong></dt>
+<dd>Resolved absolute path to the root CI config file.</dd>
+</dl>
+<p>Returns
+-----=
+Set of resolved absolute Paths for all transitively included local files.</p></div>
+</dd>
 <dt id="bitrab.watch.run_watch"><code class="name flex">
 <span>def <span class="ident">run_watch</span></span>(<span>config_path: Path, runner_kwargs: dict[str, Any]) ‑> None</span>
 </code></dt>
@@ -68,21 +99,21 @@ el.replaceWith(d);
     &#34;&#34;&#34;
     from bitrab.plan import LocalGitLabRunner
 
-    base_path = config_path.parent
+    base_path = project_root_for(config_path)
     runner = LocalGitLabRunner(base_path=base_path)
 
-    def _run() -&gt; None:
+    def run() -&gt; None:
         runner.run_pipeline(config_path=config_path, **runner_kwargs)
 
     # Initial run
     safe_print(&#34;[watch] Starting initial pipeline run...&#34;)
     try:
-        _run()
+        run()
     except Exception as exc:  # pylint: disable=broad-except
         safe_print(f&#34;[watch] Initial run failed: {exc}&#34;)
 
     # Determine which paths to watch
-    watched = _collect_watched_paths(config_path)
+    watched = collect_watched_paths(config_path)
     watched.add(config_path.resolve())
     watch_dirs = {p.parent for p in watched}
 
@@ -90,7 +121,7 @@ el.replaceWith(d);
     for p in sorted(watched):
         safe_print(f&#34;         {p}&#34;)
 
-    handler = _PipelineRerunHandler(_run, watched)
+    handler = PipelineRerunHandler(run, watched)
     observer = Observer()
     for d in watch_dirs:
         observer.schedule(handler, str(d), recursive=False)
@@ -108,8 +139,9 @@ el.replaceWith(d);
 <div class="desc"><p>Entry point for watch mode.</p>
 <p>Runs the pipeline once immediately, then watches the CI config and any
 local include files for changes, re-running on each save.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>config_path</code></strong></dt>
 <dd>Absolute path to the CI config file.</dd>
 <dt><strong><code>runner_kwargs</code></strong></dt>
@@ -119,6 +151,86 @@ local include files for changes, re-running on each save.</p>
 </dl>
 </section>
 <section>
+<h2 class="section-title" id="header-classes">Classes</h2>
+<dl>
+<dt id="bitrab.watch.PipelineRerunHandler"><code class="flex name class">
+<span>class <span class="ident">PipelineRerunHandler</span></span>
+<span>(</span><span>runner_fn: Any, watched_paths: set[Path])</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class PipelineRerunHandler(FileSystemEventHandler):
+    &#34;&#34;&#34;Watchdog handler that re-runs the pipeline on relevant file changes.&#34;&#34;&#34;
+
+    def __init__(self, runner_fn: Any, watched_paths: set[Path]) -&gt; None:
+        super().__init__()
+        self.runner_fn = runner_fn
+        self.watched = {str(p) for p in watched_paths}
+        self.last_triggered = 0.0
+
+    def on_modified(self, event: FileSystemEvent) -&gt; None:
+        if event.is_directory:
+            return
+        src_path = event.src_path
+        if isinstance(src_path, bytes):
+            src_path = src_path.decode(&#34;utf-8&#34;)
+        if str(Path(src_path).resolve()) not in self.watched:
+            return
+        now = time.monotonic()
+        if now - self.last_triggered &lt; DEBOUNCE_SECONDS:
+            return
+        self.last_triggered = now
+        safe_print(&#34;\n[watch] File changed — re-running pipeline...&#34;)
+        try:
+            self.runner_fn()
+        except Exception as exc:  # pylint: disable=broad-except
+            safe_print(f&#34;[watch] Pipeline run failed: {exc}&#34;)</code></pre>
+</details>
+<div class="desc"><p>Watchdog handler that re-runs the pipeline on relevant file changes.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li>watchdog.events.FileSystemEventHandler</li>
+</ul>
+<h3>Methods</h3>
+<dl>
+<dt id="bitrab.watch.PipelineRerunHandler.on_modified"><code class="name flex">
+<span>def <span class="ident">on_modified</span></span>(<span>self, event: FileSystemEvent) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def on_modified(self, event: FileSystemEvent) -&gt; None:
+    if event.is_directory:
+        return
+    src_path = event.src_path
+    if isinstance(src_path, bytes):
+        src_path = src_path.decode(&#34;utf-8&#34;)
+    if str(Path(src_path).resolve()) not in self.watched:
+        return
+    now = time.monotonic()
+    if now - self.last_triggered &lt; DEBOUNCE_SECONDS:
+        return
+    self.last_triggered = now
+    safe_print(&#34;\n[watch] File changed — re-running pipeline...&#34;)
+    try:
+        self.runner_fn()
+    except Exception as exc:  # pylint: disable=broad-except
+        safe_print(f&#34;[watch] Pipeline run failed: {exc}&#34;)</code></pre>
+</details>
+<div class="desc"><p>Called when a file or directory is modified.</p>
+<p>:param event:
+Event representing file/directory modification.
+:type event:
+:class:<code>watchdog.events.DirModifiedEvent</code> or :class:<code>watchdog.events.FileModifiedEvent</code></p></div>
+</dd>
+</dl>
+</dd>
+</dl>
 </section>
 </article>
 <nav id="sidebar">
@@ -133,7 +245,18 @@ local include files for changes, re-running on each save.</p>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.watch.collect_watched_paths" href="#bitrab.watch.collect_watched_paths">collect_watched_paths</a></code></li>
 <li><code><a title="bitrab.watch.run_watch" href="#bitrab.watch.run_watch">run_watch</a></code></li>
+</ul>
+</li>
+<li><h3><a href="#header-classes">Classes</a></h3>
+<ul>
+<li>
+<h4><code><a title="bitrab.watch.PipelineRerunHandler" href="#bitrab.watch.PipelineRerunHandler">PipelineRerunHandler</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.watch.PipelineRerunHandler.on_modified" href="#bitrab.watch.PipelineRerunHandler.on_modified">on_modified</a></code></li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>

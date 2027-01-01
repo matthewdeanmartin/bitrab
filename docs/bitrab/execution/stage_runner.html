@@ -54,6 +54,136 @@ Callers customise behaviour via a
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.execution.stage_runner.build_dag"><code class="name flex">
+<span>def <span class="ident">build_dag</span></span>(<span>pipeline: PipelineConfig) ‑> graphlib.TopologicalSorter[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def build_dag(pipeline: PipelineConfig) -&gt; TopologicalSorter[str]:
+    &#34;&#34;&#34;Build a TopologicalSorter from pipeline jobs.
+
+    Mixed mode: jobs without ``needs:`` get synthetic dependencies on every job
+    in all prior stages, preserving stage ordering.  Jobs with ``needs:`` only
+    depend on the explicitly listed jobs (ignoring stages).
+    &#34;&#34;&#34;
+    jobs_by_stage = organize_jobs_by_stage(pipeline)
+    # Build a set of jobs in each stage, ordered by pipeline.stages
+    prior_stage_jobs: list[str] = []
+
+    ts: TopologicalSorter[str] = TopologicalSorter()
+    for stage in pipeline.stages:
+        stage_jobs = jobs_by_stage.get(stage, [])
+        for job in stage_jobs:
+            if job.needs is not None:
+                # Explicit DAG dependencies — ignore stage ordering
+                ts.add(job.name, *job.needs)
+            else:
+                # Stage-based ordering: depend on all jobs from prior stages
+                if prior_stage_jobs:
+                    ts.add(job.name, *prior_stage_jobs)
+                else:
+                    ts.add(job.name)
+        # Accumulate prior stage jobs for next iteration
+        prior_stage_jobs.extend(j.name for j in stage_jobs)
+
+    return ts</code></pre>
+</details>
+<div class="desc"><p>Build a TopologicalSorter from pipeline jobs.</p>
+<p>Mixed mode: jobs without <code>needs:</code> get synthetic dependencies on every job
+in all prior stages, preserving stage ordering.
+Jobs with <code>needs:</code> only
+depend on the explicitly listed jobs (ignoring stages).</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.dag_job_is_runnable"><code class="name flex">
+<span>def <span class="ident">dag_job_is_runnable</span></span>(<span>job: JobConfig, earlier: list[str], failed: set[str], blocked: set[str]) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def dag_job_is_runnable(job: JobConfig, earlier: list[str], failed: set[str], blocked: set[str]) -&gt; bool:
+    &#34;&#34;&#34;Decide whether a job whose dependencies have all settled should run.
+
+    A job with ``needs:`` answers only for the jobs it names, and does not run if
+    any of them was itself skipped.  Other jobs answer for all earlier stages.
+    &#34;&#34;&#34;
+    if job.when == &#34;always&#34;:
+        return True
+    upstream_failed = any(name in failed for name in (earlier if job.needs is None else job.needs))
+    if job.when == &#34;on_failure&#34;:
+        return upstream_failed
+    return not upstream_failed and not any(name in blocked for name in job.needs or [])</code></pre>
+</details>
+<div class="desc"><p>Decide whether a job whose dependencies have all settled should run.</p>
+<p>A job with <code>needs:</code> answers only for the jobs it names, and does not run if
+any of them was itself skipped.
+Other jobs answer for all earlier stages.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.default_worker"><code class="name flex">
+<span>def <span class="ident">default_worker</span></span>(<span>job: JobConfig, executor: JobExecutor, job_dir: Path) ‑> list[<a title="bitrab.execution.shell.RunResult" href="shell.html#bitrab.execution.shell.RunResult">RunResult</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def default_worker(
+    job: JobConfig,
+    executor: JobExecutor,
+    job_dir: Path,
+) -&gt; list[RunResult]:
+    &#34;&#34;&#34;Module-level worker: run one job, return its history.&#34;&#34;&#34;
+    ctx = executor.build_context(job, job_dir=job_dir)
+    executor.execute_job(ctx=ctx)
+    return executor.job_history</code></pre>
+</details>
+<div class="desc"><p>Module-level worker: run one job, return its history.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.filter_jobs_by_when"><code class="name flex">
+<span>def <span class="ident">filter_jobs_by_when</span></span>(<span>jobs: list[JobConfig], prior_had_failure: bool) ‑> list[<a title="bitrab.models.pipeline.JobConfig" href="../models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def filter_jobs_by_when(jobs: list[JobConfig], prior_had_failure: bool) -&gt; list[JobConfig]:
+    &#34;&#34;&#34;Filter jobs based on their ``when`` condition and prior pipeline state.
+
+    - ``on_success`` (default): run if no prior hard failure
+    - ``on_failure``: run only if a prior stage had a failure
+    - ``always``: always run
+    - ``manual``: skip (requires explicit ``--jobs`` selection — not yet wired)
+    - ``never``: skip entirely
+    &#34;&#34;&#34;
+    result = []
+    for job in jobs:
+        when = job.when
+        if when in {&#34;never&#34;, &#34;manual&#34;}:
+            continue
+        if when == &#34;always&#34;:
+            result.append(job)
+        elif when == &#34;on_failure&#34;:
+            if prior_had_failure:
+                result.append(job)
+        else:  # on_success (default)
+            if not prior_had_failure:
+                result.append(job)
+    return result</code></pre>
+</details>
+<div class="desc"><p>Filter jobs based on their <code>when</code> condition and prior pipeline state.</p>
+<ul>
+<li><code>on_success</code> (default): run if no prior hard failure</li>
+<li><code>on_failure</code>: run only if a prior stage had a failure</li>
+<li><code>always</code>: always run</li>
+<li><code>manual</code>: skip (requires explicit <code>--jobs</code> selection — not yet wired)</li>
+<li><code>never</code>: skip entirely</li>
+</ul></div>
+</dd>
 <dt id="bitrab.execution.stage_runner.has_dag_jobs"><code class="name flex">
 <span>def <span class="ident">has_dag_jobs</span></span>(<span>pipeline: PipelineConfig) ‑> bool</span>
 </code></dt>
@@ -64,9 +194,55 @@ Callers customise behaviour via a
 </summary>
 <pre><code class="python">def has_dag_jobs(pipeline: PipelineConfig) -&gt; bool:
     &#34;&#34;&#34;Return True if any job in the pipeline declares ``needs:``.&#34;&#34;&#34;
-    return any(job.needs for job in pipeline.jobs)</code></pre>
+    return any(job.needs is not None for job in pipeline.jobs)</code></pre>
 </details>
 <div class="desc"><p>Return True if any job in the pipeline declares <code>needs:</code>.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.is_failure_allowed"><code class="name flex">
+<span>def <span class="ident">is_failure_allowed</span></span>(<span>job: JobConfig, exc: BaseException) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def is_failure_allowed(job: JobConfig, exc: BaseException) -&gt; bool:
+    &#34;&#34;&#34;Check if the job&#39;s failure should be treated as a warning (not a hard failure).&#34;&#34;&#34;
+    if not job.allow_failure:
+        return False
+    if not job.allow_failure_exit_codes:
+        return True  # allow_failure: true with no exit_codes =&gt; all failures allowed
+    # allow_failure with specific exit_codes: only allowed if the exit code matches
+    if isinstance(exc, subprocess.CalledProcessError):
+        return exc.returncode in job.allow_failure_exit_codes
+    # For JobExecutionError, check the cause chain
+    cause = exc.__cause__
+    if isinstance(cause, subprocess.CalledProcessError):
+        return cause.returncode in job.allow_failure_exit_codes
+    return False</code></pre>
+</details>
+<div class="desc"><p>Check if the job's failure should be treated as a warning (not a hard failure).</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.jobs_in_earlier_stages"><code class="name flex">
+<span>def <span class="ident">jobs_in_earlier_stages</span></span>(<span>pipeline: PipelineConfig) ‑> dict[str, list[str]]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def jobs_in_earlier_stages(pipeline: PipelineConfig) -&gt; dict[str, list[str]]:
+    &#34;&#34;&#34;Map each job name to the names of all jobs in strictly earlier stages.&#34;&#34;&#34;
+    jobs_by_stage = organize_jobs_by_stage(pipeline)
+    earlier: list[str] = []
+    result: dict[str, list[str]] = {}
+    for stage in pipeline.stages:
+        names = [job.name for job in jobs_by_stage.get(stage, [])]
+        result.update({name: list(earlier) for name in names})
+        earlier.extend(names)
+    return result</code></pre>
+</details>
+<div class="desc"><p>Map each job name to the names of all jobs in strictly earlier stages.</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.organize_jobs_by_stage"><code class="name flex">
 <span>def <span class="ident">organize_jobs_by_stage</span></span>(<span>pipeline: PipelineConfig) ‑> dict[str, list[<a title="bitrab.models.pipeline.JobConfig" href="../models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a>]]</span>
@@ -85,40 +261,211 @@ Callers customise behaviour via a
 </details>
 <div class="desc"><p>Group pipeline jobs by their stage.</p></div>
 </dd>
-<dt id="bitrab.execution.stage_runner.sanitize_job_name"><code class="name flex">
-<span>def <span class="ident">sanitize_job_name</span></span>(<span>name: str) ‑> str</span>
+<dt id="bitrab.execution.stage_runner.report_manual_skip"><code class="name flex">
+<span>def <span class="ident">report_manual_skip</span></span>(<span>job: JobConfig) ‑> None</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def sanitize_job_name(name: str) -&gt; str:
-    &#34;&#34;&#34;Replace characters that are invalid in filenames with underscores.&#34;&#34;&#34;
-    return re.sub(r&#39;[\\/:*?&#34;&lt;&gt;|]&#39;, &#34;_&#34;, name)</code></pre>
+<pre><code class="python">def report_manual_skip(job: JobConfig) -&gt; None:
+    &#34;&#34;&#34;Tell the user a manual job was left out.
+
+    GitLab pauses and shows a Play button; streaming and CI runs cannot wait for
+    input, so without this the user is left wondering why the job never ran.
+    &#34;&#34;&#34;
+    from bitrab.console import safe_print
+
+    safe_print(f&#34;⚠️  Job &#39;{job.name}&#39; (when: manual) skipped — bitrab does not pause for manual gating.&#34;)</code></pre>
 </details>
-<div class="desc"><p>Replace characters that are invalid in filenames with underscores.</p></div>
+<div class="desc"><p>Tell the user a manual job was left out.</p>
+<p>GitLab pauses and shows a Play button; streaming and CI runs cannot wait for
+input, so without this the user is left wondering why the job never ran.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.report_mutations"><code class="name flex">
+<span>def <span class="ident">report_mutations</span></span>(<span>job_name: str, changed: list[str], writer: Any) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def report_mutations(job_name: str, changed: list[str], writer: Any) -&gt; None:
+    &#34;&#34;&#34;Emit a warning for each unexpected mutation detected after a job ran.&#34;&#34;&#34;
+    from bitrab.console import safe_print
+
+    if changed:
+        printer = (lambda msg: safe_print(msg, file=writer)) if writer else safe_print
+        printer(f&#34;⚠️  [mutation] Job &#39;{job_name}&#39; modified {len(changed)} unexpected file(s):&#34;)
+        for path in changed:
+            printer(f&#34;   • {path}&#34;)
+        printer(&#34;   If these are intentional, add the pattern(s) to [tool.bitrab.mutation] whitelist in pyproject.toml&#34;)</code></pre>
+</details>
+<div class="desc"><p>Emit a warning for each unexpected mutation detected after a job ran.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.scope_executor_to_worktree"><code class="name flex">
+<span>def <span class="ident">scope_executor_to_worktree</span></span>(<span>executor: JobExecutor, worktree_path: Path) ‑> <a title="bitrab.execution.job.JobExecutor" href="job.html#bitrab.execution.job.JobExecutor">JobExecutor</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def scope_executor_to_worktree(executor: JobExecutor, worktree_path: Path) -&gt; JobExecutor:
+    &#34;&#34;&#34;Return a shallow copy of *executor* whose ``project_dir`` is the worktree.
+
+    ``JobExecutor`` is not a dataclass, but it&#39;s a plain container object — a
+    shallow copy with a rebound ``project_dir`` is enough to redirect all
+    script execution and context building into the worktree.  The variable
+    manager&#39;s ``project_dir`` is left alone on purpose: dotenv / git metadata
+    should still be read from the canonical project root (the worktree shares
+    the same commit anyway).
+
+    ``in_worktree`` is set to ``True`` so that the scoped executor activates
+    cache restore/save — each worktree is a fresh checkout that has no
+    pre-installed dependencies, unlike the shared-filesystem case.
+    &#34;&#34;&#34;
+    scoped = copy.copy(executor)
+    scoped.project_dir = worktree_path
+    scoped.job_history = []  # fresh per-worker history
+    scoped.in_worktree = True  # enable cache in fresh worktree checkouts
+    return scoped</code></pre>
+</details>
+<div class="desc"><p>Return a shallow copy of <em>executor</em> whose <code>project_dir</code> is the worktree.</p>
+<p><code>JobExecutor</code> is not a dataclass, but it's a plain container object — a
+shallow copy with a rebound <code>project_dir</code> is enough to redirect all
+script execution and context building into the worktree.
+The variable
+manager's <code>project_dir</code> is left alone on purpose: dotenv / git metadata
+should still be read from the canonical project root (the worktree shares
+the same commit anyway).</p>
+<p><code>in_worktree</code> is set to <code>True</code> so that the scoped executor activates
+cache restore/save — each worktree is a fresh checkout that has no
+pre-installed dependencies, unlike the shared-filesystem case.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.with_dotenv_variables"><code class="name flex">
+<span>def <span class="ident">with_dotenv_variables</span></span>(<span>job: JobConfig, dotenv_vars: dict[str, str]) ‑> <a title="bitrab.models.pipeline.JobConfig" href="../models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def with_dotenv_variables(job: JobConfig, dotenv_vars: dict[str, str]) -&gt; JobConfig:
+    &#34;&#34;&#34;Return *job* with upstream dotenv values added below its own variables.
+
+    The values are data, not references, so they are escaped against expansion.
+    &#34;&#34;&#34;
+    literals = {name: escape_references(value) for name, value in dotenv_vars.items()}
+    return dataclasses.replace(job, variables={**literals, **job.variables})</code></pre>
+</details>
+<div class="desc"><p>Return <em>job</em> with upstream dotenv values added below its own variables.</p>
+<p>The values are data, not references, so they are escaped against expansion.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.worktree_worker"><code class="name flex">
+<span>def <span class="ident">worktree_worker</span></span>(<span>job: JobConfig,<br>executor: JobExecutor,<br>job_dir: Path,<br>*,<br>inner_worker: Callable[..., list[RunResult]],<br>project_dir: str,<br>worktree_root: str | None = None,<br>completed_jobs: list[str],<br>**extra: Any) ‑> tuple[list[<a title="bitrab.execution.shell.RunResult" href="shell.html#bitrab.execution.shell.RunResult">RunResult</a>], str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def worktree_worker(
+    job: JobConfig,
+    executor: JobExecutor,
+    job_dir: Path,
+    *,
+    inner_worker: Callable[..., list[RunResult]],
+    project_dir: str,
+    worktree_root: str | None = None,
+    completed_jobs: list[str],
+    **extra: Any,
+) -&gt; tuple[list[RunResult], str]:
+    &#34;&#34;&#34;Parallel worker that isolates execution inside a git worktree.
+
+    The shim owns the full per-job lifecycle so the outer stage runner doesn&#39;t
+    have to reach into the worktree after it&#39;s gone:
+
+    1. Create a detached-HEAD worktree at ``.bitrab/worktrees/&lt;job&gt;/``.
+    2. Inject upstream artifacts into the worktree.
+    3. Run the underlying worker (default / queue / file) with an executor
+       whose ``project_dir`` points at the worktree.
+    4. Collect this job&#39;s artifacts + dotenv report from the worktree into the
+       stable store under the real ``project_dir/.bitrab/artifacts/``.
+    5. Remove the worktree — even if the job failed.
+
+    Returns ``(history, worktree_path_str)``.  The path is returned purely for
+    diagnostics; artifacts are already copied out by the time the caller sees it.
+    &#34;&#34;&#34;
+    pdir = Path(project_dir)
+    root = Path(worktree_root) if worktree_root is not None else None
+    with job_worktree(pdir, job.name, root=root) as wt_path:
+        scoped_executor = scope_executor_to_worktree(executor, wt_path)
+
+        # Upstream artifacts land in the worktree so the job can consume them.
+        inject_dependencies(job, pdir, completed_jobs, effective_dir=wt_path)
+        dotenv_vars = load_dotenv_reports(job, pdir, completed_jobs)
+        if dotenv_vars:
+            job = with_dotenv_variables(job, dotenv_vars)
+
+        succeeded = True
+        history: list[RunResult] = []
+        try:
+            history = inner_worker(job, scoped_executor, job_dir, **extra)
+        except BaseException:
+            succeeded = False
+            raise
+        finally:
+            # Best-effort collection even on failure so ``artifacts: when: always``
+            # and ``on_failure`` keep working under worktree isolation.
+            try:
+                collect_artifacts(job, pdir, succeeded, effective_dir=wt_path)
+                collect_dotenv_report(job, pdir, succeeded, effective_dir=wt_path)
+            except OSError as exc:
+                if succeeded:
+                    raise JobExecutionError(f&#34;Job {job.name}: could not store its artifacts: {exc}&#34;) from exc
+                print(f&#34;⚠️ Failed to collect job outputs for {job.name}: {exc}&#34;, file=sys.stderr)
+
+        return history, str(wt_path)</code></pre>
+</details>
+<div class="desc"><p>Parallel worker that isolates execution inside a git worktree.</p>
+<p>The shim owns the full per-job lifecycle so the outer stage runner doesn't
+have to reach into the worktree after it's gone:</p>
+<ol>
+<li>Create a detached-HEAD worktree at <code>.bitrab/worktrees/&lt;job&gt;/</code>.</li>
+<li>Inject upstream artifacts into the worktree.</li>
+<li>Run the underlying worker (default / queue / file) with an executor
+whose <code>project_dir</code> points at the worktree.</li>
+<li>Collect this job's artifacts + dotenv report from the worktree into the
+stable store under the real <code>project_dir/.bitrab/artifacts/</code>.</li>
+<li>Remove the worktree — even if the job failed.</li>
+</ol>
+<p>Returns <code>(history, worktree_path_str)</code>.
+The path is returned purely for
+diagnostics; artifacts are already copied out by the time the caller sees it.</p></div>
 </dd>
 </dl>
 </section>
 <section>
 <h2 class="section-title" id="header-classes">Classes</h2>
 <dl>
-<dt id="bitrab.execution.stage_runner.DagPipelineRunner"><code class="flex name class">
-<span>class <span class="ident">DagPipelineRunner</span></span>
-<span>(</span><span>job_executor: JobExecutor,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a> | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None)</span>
+<dt id="bitrab.execution.stage_runner.BaseRunner"><code class="flex name class">
+<span>class <span class="ident">BaseRunner</span></span>
+<span>(</span><span>job_executor: JobExecutor,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a> | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None,<br>fingerprints: FingerprintManager | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">class DagPipelineRunner:
-    &#34;&#34;&#34;Execute a pipeline using DAG scheduling based on ``needs:`` dependencies.
+<pre><code class="python">class BaseRunner:
+    &#34;&#34;&#34;Common state and job dispatch for stage and DAG execution.
 
-    Jobs become ready as soon as their dependencies complete, potentially
-    ignoring stage boundaries.  Uses :class:`PipelineCallbacks` for the same
-    customisation hooks as :class:`StagePipelineRunner`.
+    The two execution modes differ only in how they decide which jobs may run next.
+    Either runs jobs one at a time in this process (:meth:`run_jobs_serial`) or hands
+    them to one pool that lives as long as the run (:meth:`start_job` and
+    :meth:`finish_jobs`).
     &#34;&#34;&#34;
 
     def __init__(
@@ -130,6 +477,7 @@ Callers customise behaviour via a
         mutation_config: MutationConfig | None = None,
         parallel_backend: ParallelBackendConfig | None = None,
         worktree_config: WorktreeConfig | None = None,
+        fingerprints: FingerprintManager | None = None,
     ) -&gt; None:
         self.job_executor = job_executor
         self.callbacks = callbacks or PipelineCallbacks()
@@ -139,282 +487,356 @@ Callers customise behaviour via a
         )
         if mp_ctx is None:
             mp_ctx = mp.get_context(&#34;spawn&#34;)
-        self._mp_ctx = mp_ctx
-        self._mutation_config = mutation_config or MutationConfig()
-        self._parallel_backend = parallel_backend or ParallelBackendConfig()
-        self._worktree_config = worktree_config or WorktreeConfig()
-        self._worktrees_available: bool | None = None
-        self._completed_jobs: list[str] = []
+        self.mp_ctx = mp_ctx
+        self.mutation_config = mutation_config or MutationConfig()
+        self.parallel_backend = parallel_backend or ParallelBackendConfig()
+        self.worktree_config = worktree_config or WorktreeConfig()
+        # Cache the one-time &#34;is this repo worktree-capable?&#34; check so we
+        # don&#39;t shell out to git per job.
+        self.worktrees_available: bool | None = None
+        # Tracks names of all jobs that have completed (for artifact injection)
+        self.completed_jobs: list[str] = []
+        # --incremental fingerprint memoization; None when the feature is off.
+        self.fingerprints = fingerprints
+        # Created when the first parallel job starts.
+        self.pool: ProcessPoolExecutor | ThreadPoolExecutor | None = None
+        self.running: dict[Future[Any], JobConfig] = {}
+        # Jobs in stages before each job&#39;s own, in pipeline order.
+        self.earlier_jobs: dict[str, list[str]] = {}
+        self.job_order: dict[str, int] = {}
 
-    def _use_worktrees(self) -&gt; bool:
-        if not self._worktree_config.enabled:
+    def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+        &#34;&#34;&#34;Run *pipeline*, raising the first hard failure after everything has settled.&#34;&#34;&#34;
+        clear_interrupt()
+        self.earlier_jobs = jobs_in_earlier_stages(pipeline)
+        self.job_order = {job.name: index for index, job in enumerate(pipeline.jobs)}
+        if self.fingerprints is not None:
+            self.fingerprints.prepare(pipeline)
+        try:
+            self.run_pipeline(pipeline)
+        finally:
+            # Jobs are still running only if the loop was interrupted or broke.
+            if self.running:
+                request_interrupt()
+            if self.pool is not None:
+                self.pool.shutdown(wait=True, cancel_futures=True)
+                self.pool = None
+            self.running = {}
+
+    def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+        &#34;&#34;&#34;Decide what runs when.  Implemented by the execution modes.&#34;&#34;&#34;
+        raise NotImplementedError
+
+    def artifact_sources(self, job: JobConfig) -&gt; list[str]:
+        &#34;&#34;&#34;Return the jobs whose outputs *job* gets when it has no ``dependencies:``.
+
+        This follows from the configuration, never from which jobs happen to have
+        finished: with ``needs:`` the needed jobs, otherwise all earlier stages.
+        &#34;&#34;&#34;
+        wanted = (
+            set(self.earlier_jobs.get(job.name, []))
+            if job.needs is None
+            else set(job.needs) - set(job.needs_without_artifacts)
+        )
+        return sorted(wanted.intersection(self.completed_jobs), key=lambda name: self.job_order.get(name, 0))
+
+    def store_outputs(self, job: JobConfig, succeeded: bool) -&gt; Exception | None:
+        &#34;&#34;&#34;Save artifacts and the dotenv report.  Jobs downstream rely on them, so an error counts.&#34;&#34;&#34;
+        if self.job_executor.dry_run:
+            return None
+        try:
+            collect_artifacts(job, self.job_executor.project_dir, succeeded)
+            collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
+        except OSError as exc:
+            return JobExecutionError(f&#34;Job {job.name}: could not store its artifacts: {exc}&#34;)
+        return None
+
+    def use_worktrees(self) -&gt; bool:
+        &#34;&#34;&#34;Return True if we should create per-job worktrees for parallel jobs.&#34;&#34;&#34;
+        if not self.worktree_config.enabled:
             return False
         if self.job_executor.dry_run:
             return False
-        if self._worktrees_available is None:
-            self._worktrees_available = can_use_worktrees(self.job_executor.project_dir)
-        return self._worktrees_available
+        if self.worktrees_available is None:
+            self.worktrees_available = can_use_worktrees(self.job_executor.project_dir)
+        return self.worktrees_available
 
-    def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
-        &#34;&#34;&#34;Run all jobs respecting DAG dependencies.&#34;&#34;&#34;
-        cb = self.callbacks
-        cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
-
-        # Build the DAG (raises CycleError if cyclic)
-        ts = _build_dag(pipeline)
-        ts.prepare()
-
-        # Index jobs by name for fast lookup
-        job_map: dict[str, JobConfig] = {j.name: j for j in pipeline.jobs}
-        all_outcomes: list[JobOutcome] = []
-        success = True
-        first_error: BaseException | None = None
-        failed_jobs: set[str] = set()  # jobs that hard-failed
-
-        try:
-            while ts.is_active():
-                if cb.is_cancelled():
-                    cb.on_cancelled()
-                    success = False
-                    return
-
-                ready_names = ts.get_ready()
-                if not ready_names:
-                    break
-
-                # Filter by when-condition
-                ready_jobs = []
-                for name in ready_names:
-                    job = job_map.get(name)
-                    if job is None:
-                        # Dependency named a job that doesn&#39;t exist — mark done and skip
-                        ts.done(name)
-                        continue
-                    when = job.when
-                    skip = False
-                    if when in {&#34;never&#34;, &#34;manual&#34;}:
-                        skip = True
-                    elif when == &#34;on_failure&#34;:
-                        if not failed_jobs:
-                            skip = True
-                    elif when == &#34;always&#34;:
-                        pass  # always runs
-                    else:  # on_success
-                        # Check if any dependency failed
-                        if job.needs:
-                            if any(dep in failed_jobs for dep in job.needs):
-                                skip = True
-                        elif failed_jobs:
-                            skip = True
-
-                    if skip:
-                        ts.done(name)
-                        continue
-                    ready_jobs.append(job)
-
-                if not ready_jobs:
-                    continue
-
-                # Notify stage start (use first job&#39;s stage as label)
-                stages_in_batch = sorted({j.stage for j in ready_jobs})
-                for stage in stages_in_batch:
-                    stage_jobs = [j for j in ready_jobs if j.stage == stage]
-                    cb.on_stage_start(stage, stage_jobs)
-
-                # Execute ready jobs
-                outcomes = self._run_batch(ready_jobs)
-                all_outcomes.extend(outcomes)
-
-                # Notify stage completion
-                for stage in stages_in_batch:
-                    stage_outcomes = [o for o in outcomes if o.job.stage == stage]
-                    cb.on_stage_complete(stage, stage_outcomes)
-
-                # Process outcomes
-                for outcome in outcomes:
-                    ts.done(outcome.job.name)
-                    if not outcome.success:
-                        failed_jobs.add(outcome.job.name)
-                        success = False
-                        if first_error is None:
-                            first_error = outcome.error
-                    if outcome.allowed_failure:
-                        failed_jobs.add(outcome.job.name)
-
-            if cb.is_cancelled():
-                cb.on_cancelled()
-                success = False
-
-            if first_error is not None:
-                raise first_error
-        except CycleError:
-            success = False
-            raise
-        except BaseException:
-            success = False
-            raise
-        finally:
-            cb.on_pipeline_complete(success)
-
-    def _run_batch(self, jobs: list[JobConfig]) -&gt; list[JobOutcome]:
-        &#34;&#34;&#34;Execute a batch of ready jobs, serial or parallel.&#34;&#34;&#34;
-        if self.maximum_degree_of_parallelism == 1 or len(jobs) == 1:
-            return self._run_batch_serial(jobs)
-        return self._run_batch_parallel(jobs)
-
-    def _run_batch_serial(self, jobs: list[JobConfig]) -&gt; list[JobOutcome]:
-        &#34;&#34;&#34;Run jobs one at a time.&#34;&#34;&#34;
-        cb = self.callbacks
-        outcomes: list[JobOutcome] = []
-
-        for job in jobs:
-            job_dir = self._make_job_dir(job)
-            cb.on_job_start(job)
-            dotenv_vars: dict[str, str] = {}
-            if not self.job_executor.dry_run:
-                inject_dependencies(job, self.job_executor.project_dir, self._completed_jobs)
-                dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self._completed_jobs)
-            writer = cb.make_output_writer(job, job_dir)
-            ctx = self.job_executor.build_context(
-                job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None
-            )
-            ctx = cb.enrich_context(ctx)
-            succeeded = True
-
-            snap: MutationSnapshot | None = None
-            if self._mutation_config.enabled and not self.job_executor.dry_run:
-                snap = MutationSnapshot(
-                    project_dir=self.job_executor.project_dir,
-                    config=self._mutation_config,
-                )
-                snap.take()
-
-            try:
-                self.job_executor.execute_job(ctx=ctx)
-                outcome = JobOutcome(job=job, success=True, history=list(self.job_executor.job_history))
-            except BaseException as exc:
-                succeeded = False
-                allowed = _is_failure_allowed(job, exc)
-                outcome = JobOutcome(
-                    job=job,
-                    success=allowed,
-                    error=exc,
-                    history=list(self.job_executor.job_history),
-                    allowed_failure=allowed,
-                )
-            finally:
-                if not self.job_executor.dry_run:
-                    collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                    collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                self._completed_jobs.append(job.name)
-
-            if snap is not None:
-                _report_mutations(job.name, snap, writer)
-
-            outcomes.append(outcome)
-            cb.on_job_complete(outcome)
-        return outcomes
-
-    def _make_pool(self, max_workers: int):
-        &#34;&#34;&#34;Create the appropriate executor pool based on backend config.&#34;&#34;&#34;
-        if self._parallel_backend.backend == &#34;thread&#34;:
-            return ThreadPoolExecutor(max_workers=max_workers)
-        return ProcessPoolExecutor(
-            max_workers=max_workers,
-            mp_context=self._mp_ctx,
-        )
-
-    def _run_batch_parallel(self, jobs: list[JobConfig]) -&gt; list[JobOutcome]:
-        &#34;&#34;&#34;Run jobs across processes/threads using the configured pool executor.&#34;&#34;&#34;
-        cb = self.callbacks
-        outcomes: list[JobOutcome] = []
-
-        _wf = cb.get_worker_func()
-        inner_worker: WorkerFunc = _wf if _wf is not None else _default_worker
-        use_worktrees = self._use_worktrees()
-
-        with self._make_pool(min(self.maximum_degree_of_parallelism, len(jobs))) as pool:
-            futures = {}
-            for job in jobs:
-                job_dir = self._make_job_dir(job)
-                cb.on_job_start(job)
-                if not self.job_executor.dry_run and not use_worktrees:
-                    inject_dependencies(job, self.job_executor.project_dir, self._completed_jobs)
-                    dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self._completed_jobs)
-                    if dotenv_vars:
-                        import dataclasses
-
-                        merged = {**dotenv_vars, **job.variables}
-                        job = dataclasses.replace(job, variables=merged)
-                extra = cb.make_worker_args(job, job_dir)
-                if use_worktrees:
-                    fut = pool.submit(
-                        _worktree_worker,
-                        job,
-                        self.job_executor,
-                        job_dir,
-                        _inner_worker=inner_worker,
-                        _project_dir=str(self.job_executor.project_dir),
-                        _worktree_root=(
-                            str(self._worktree_config.root) if self._worktree_config.root is not None else None
-                        ),
-                        _completed_jobs=list(self._completed_jobs),
-                        **extra,
-                    )
-                else:
-                    fut = pool.submit(inner_worker, job, self.job_executor, job_dir, **extra)
-                futures[fut] = job
-
-            pending = set(futures.keys())
-            while pending:
-                cb.poll_during_parallel(futures)
-                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                if not done:
-                    continue
-                for fut in done:
-                    job = futures[fut]
-                    succeeded = True
-                    try:
-                        result = fut.result()
-                        if use_worktrees:
-                            history, _wt_path = result  # type: ignore[misc]
-                        else:
-                            history = result
-                        self.job_executor.job_history.extend(history)
-                        outcome = JobOutcome(job=job, success=True, history=history)
-                    except BaseException as exc:
-                        succeeded = False
-                        allowed = _is_failure_allowed(job, exc)
-                        outcome = JobOutcome(
-                            job=job,
-                            success=allowed,
-                            error=exc,
-                            allowed_failure=allowed,
-                        )
-                    if not self.job_executor.dry_run and not use_worktrees:
-                        collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                        collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                    self._completed_jobs.append(job.name)
-                    outcomes.append(outcome)
-                    cb.on_job_complete(outcome)
-
-        return outcomes
-
-    def _make_job_dir(self, job: JobConfig) -&gt; Path:
-        &#34;&#34;&#34;Create and return the per-job directory.&#34;&#34;&#34;
-        job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / sanitize_job_name(job.name)
+    def make_job_dir(self, job: JobConfig) -&gt; Path:
+        &#34;&#34;&#34;Create and return the per-job working directory under ``.bitrab/temp/``.&#34;&#34;&#34;
+        if not self.job_executor.dry_run:
+            ensure_bitrab_dir(self.job_executor.project_dir)
+        job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / &#34;temp&#34; / sanitize_job_name(job.name)
         if not self.job_executor.dry_run:
             job_dir.mkdir(parents=True, exist_ok=True)
-        return job_dir</code></pre>
+        return job_dir
+
+    def check_memoized(self, job: JobConfig) -&gt; JobOutcome | None:
+        &#34;&#34;&#34;Return a memoized :class:`JobOutcome` if *job* can be skipped, else None.
+
+        Only active under ``--incremental``.  A hit means the recorded
+        fingerprint matches the freshly computed one *and* the job&#39;s previous
+        outputs are still present in the artifact store, so downstream
+        ``dependencies:`` injection keeps working without re-running the job.
+        ``--refresh`` and any fingerprint mismatch fall through to a real run.
+        &#34;&#34;&#34;
+        if self.fingerprints is None:
+            return None
+        decision = self.fingerprints.check(job)
+        if not decision.hit:
+            return None
+        return JobOutcome(job=job, success=True, memoized=True)
+
+    def record_fingerprint(self, job: JobConfig, succeeded: bool, mutations: list[str] | None = None) -&gt; None:
+        &#34;&#34;&#34;Record *job*&#39;s fingerprint after a genuine, trustworthy success.
+
+        Never records for failed jobs, dry runs, or jobs that tripped mutation
+        detection (their outputs are untrustworthy).
+        &#34;&#34;&#34;
+        if self.fingerprints is None or self.job_executor.dry_run:
+            return
+        if not succeeded or mutations:
+            return
+        self.fingerprints.record(job)
+
+    def complete_memoized(self, outcome: JobOutcome) -&gt; None:
+        &#34;&#34;&#34;Emit callbacks and bookkeeping for a memoized (skipped) job.&#34;&#34;&#34;
+        cb = self.callbacks
+        cb.on_job_start(outcome.job)
+        self.completed_jobs.append(outcome.job.name)
+        cb.on_job_complete(outcome)
+
+    def make_pool(self) -&gt; ProcessPoolExecutor | ThreadPoolExecutor:
+        &#34;&#34;&#34;Create the executor pool that the backend configuration asks for.&#34;&#34;&#34;
+        max_workers = self.maximum_degree_of_parallelism
+        if self.parallel_backend.backend == &#34;thread&#34;:
+            return ThreadPoolExecutor(max_workers=max_workers)
+        interrupt = self.mp_ctx.Event()
+        share_interrupt_with_workers(interrupt)
+        return ProcessPoolExecutor(
+            max_workers=min(max_workers, MAX_PROCESS_WORKERS),
+            mp_context=self.mp_ctx,
+            initializer=initialize_worker,
+            initargs=(interrupt,),
+        )
+
+    def has_free_worker(self) -&gt; bool:
+        &#34;&#34;&#34;Return True if another job can start right away.&#34;&#34;&#34;
+        return len(self.running) &lt; self.maximum_degree_of_parallelism
+
+    def settle(
+        self, job: JobConfig, error: Exception | None, history: list[RunResult], mutations: list[str]
+    ) -&gt; JobOutcome:
+        &#34;&#34;&#34;Turn the result of an executed job into an outcome and announce it.&#34;&#34;&#34;
+        allowed = error is not None and is_failure_allowed(job, error)
+        outcome = JobOutcome(
+            job=job,
+            success=error is None or allowed,
+            error=error,
+            history=history,
+            allowed_failure=allowed,
+        )
+        self.completed_jobs.append(job.name)
+        self.record_fingerprint(job, error is None, mutations)
+        self.callbacks.on_job_complete(outcome)
+        return outcome
+
+    def run_job_here(self, job: JobConfig) -&gt; JobOutcome:
+        &#34;&#34;&#34;Execute one job in the calling thread.&#34;&#34;&#34;
+        memoized = self.check_memoized(job)
+        if memoized is not None:
+            self.complete_memoized(memoized)
+            return memoized
+
+        cb = self.callbacks
+        executor = self.job_executor
+        job_dir = self.make_job_dir(job)
+        cb.on_job_start(job)
+        dotenv_vars: dict[str, str] = {}
+        if not executor.dry_run:
+            reset_job_outputs(job.name, executor.project_dir)
+            sources = self.artifact_sources(job)
+            inject_dependencies(job, executor.project_dir, sources)
+            dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
+        writer = cb.make_output_writer(job, job_dir)
+        ctx = executor.build_context(job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None)
+        ctx = cb.enrich_context(ctx)
+
+        snap: MutationSnapshot | None = None
+        if self.mutation_config.enabled and not executor.dry_run:
+            snap = MutationSnapshot(project_dir=executor.project_dir, config=self.mutation_config)
+            snap.take()
+
+        history_start = len(executor.job_history)
+        error: Exception | None = None
+        try:
+            executor.execute_job(ctx=ctx)
+        except Exception as exc:
+            error = exc
+        error = self.store_outputs(job, error is None) or error
+
+        mutations: list[str] = []
+        if snap is not None:
+            mutations = snap.mutations()
+            report_mutations(job.name, mutations, writer)
+        return self.settle(job, error, executor.job_history[history_start:], mutations)
+
+    def start_job(self, job: JobConfig) -&gt; JobOutcome | None:
+        &#34;&#34;&#34;Hand *job* to the pool.  Returns an outcome only if it did not need to run.&#34;&#34;&#34;
+        memoized = self.check_memoized(job)
+        if memoized is not None:
+            self.complete_memoized(memoized)
+            return memoized
+
+        if self.pool is None:
+            self.pool = self.make_pool()
+        cb = self.callbacks
+        job_dir = self.make_job_dir(job)
+        cb.on_job_start(job)
+        extra = cb.make_worker_args(job, job_dir)
+        worker = cb.get_worker_func() or default_worker
+        # Its own history: threads would otherwise append to one shared list, and
+        # processes would be sent the output of every job so far.
+        executor = copy.copy(self.job_executor)
+        executor.job_history = []
+
+        prepared = job
+        sources: list[str] = []
+        if not executor.dry_run:
+            reset_job_outputs(job.name, executor.project_dir)
+            sources = self.artifact_sources(job)
+        future: Future[Any]
+        if self.use_worktrees():
+            # worktree_worker injects and collects inside the isolated checkout.
+            root = self.worktree_config.root
+            future = self.pool.submit(
+                worktree_worker,
+                job,
+                executor,
+                job_dir,
+                inner_worker=worker,
+                project_dir=str(executor.project_dir),
+                worktree_root=str(root) if root is not None else None,
+                completed_jobs=sources,
+                **extra,
+            )
+        else:
+            if not executor.dry_run:
+                inject_dependencies(job, executor.project_dir, sources)
+                # Baked into the job so that they survive the process boundary.
+                dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
+                if dotenv_vars:
+                    prepared = with_dotenv_variables(job, dotenv_vars)
+            future = self.pool.submit(worker, prepared, executor, job_dir, **extra)
+        self.running[future] = job
+        return None
+
+    def finish_jobs(self) -&gt; list[JobOutcome]:
+        &#34;&#34;&#34;Wait briefly for running jobs and settle those that are done.&#34;&#34;&#34;
+        self.callbacks.poll_during_parallel(self.running)
+        done, _pending = wait(self.running, timeout=0.05, return_when=FIRST_COMPLETED)
+        outcomes: list[JobOutcome] = []
+        for future in done:
+            job = self.running.pop(future)
+            history: list[RunResult] = []
+            error: Exception | None = None
+            try:
+                result = future.result()
+                history = result[0] if self.use_worktrees() else result
+            except Exception as exc:
+                error = exc
+            if not self.use_worktrees():
+                error = self.store_outputs(job, error is None) or error
+            self.job_executor.job_history.extend(history)
+            outcomes.append(self.settle(job, error, history, []))
+        return outcomes</code></pre>
 </details>
-<div class="desc"><p>Execute a pipeline using DAG scheduling based on <code>needs:</code> dependencies.</p>
-<p>Jobs become ready as soon as their dependencies complete, potentially
-ignoring stage boundaries.
-Uses :class:<code><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></code> for the same
-customisation hooks as :class:<code><a title="bitrab.execution.stage_runner.StagePipelineRunner" href="#bitrab.execution.stage_runner.StagePipelineRunner">StagePipelineRunner</a></code>.</p></div>
+<div class="desc"><p>Common state and job dispatch for stage and DAG execution.</p>
+<p>The two execution modes differ only in how they decide which jobs may run next.
+Either runs jobs one at a time in this process (:meth:<code>run_jobs_serial</code>) or hands
+them to one pool that lives as long as the run (:meth:<code>start_job</code> and
+:meth:<code>finish_jobs</code>).</p></div>
+<h3>Subclasses</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.DagPipelineRunner" href="#bitrab.execution.stage_runner.DagPipelineRunner">DagPipelineRunner</a></li>
+<li><a title="bitrab.execution.stage_runner.StagePipelineRunner" href="#bitrab.execution.stage_runner.StagePipelineRunner">StagePipelineRunner</a></li>
+</ul>
 <h3>Methods</h3>
 <dl>
-<dt id="bitrab.execution.stage_runner.DagPipelineRunner.execute_pipeline"><code class="name flex">
+<dt id="bitrab.execution.stage_runner.BaseRunner.artifact_sources"><code class="name flex">
+<span>def <span class="ident">artifact_sources</span></span>(<span>self, job: JobConfig) ‑> list[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def artifact_sources(self, job: JobConfig) -&gt; list[str]:
+    &#34;&#34;&#34;Return the jobs whose outputs *job* gets when it has no ``dependencies:``.
+
+    This follows from the configuration, never from which jobs happen to have
+    finished: with ``needs:`` the needed jobs, otherwise all earlier stages.
+    &#34;&#34;&#34;
+    wanted = (
+        set(self.earlier_jobs.get(job.name, []))
+        if job.needs is None
+        else set(job.needs) - set(job.needs_without_artifacts)
+    )
+    return sorted(wanted.intersection(self.completed_jobs), key=lambda name: self.job_order.get(name, 0))</code></pre>
+</details>
+<div class="desc"><p>Return the jobs whose outputs <em>job</em> gets when it has no <code>dependencies:</code>.</p>
+<p>This follows from the configuration, never from which jobs happen to have
+finished: with <code>needs:</code> the needed jobs, otherwise all earlier stages.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.check_memoized"><code class="name flex">
+<span>def <span class="ident">check_memoized</span></span>(<span>self, job: JobConfig) ‑> <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a> | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def check_memoized(self, job: JobConfig) -&gt; JobOutcome | None:
+    &#34;&#34;&#34;Return a memoized :class:`JobOutcome` if *job* can be skipped, else None.
+
+    Only active under ``--incremental``.  A hit means the recorded
+    fingerprint matches the freshly computed one *and* the job&#39;s previous
+    outputs are still present in the artifact store, so downstream
+    ``dependencies:`` injection keeps working without re-running the job.
+    ``--refresh`` and any fingerprint mismatch fall through to a real run.
+    &#34;&#34;&#34;
+    if self.fingerprints is None:
+        return None
+    decision = self.fingerprints.check(job)
+    if not decision.hit:
+        return None
+    return JobOutcome(job=job, success=True, memoized=True)</code></pre>
+</details>
+<div class="desc"><p>Return a memoized :class:<code><a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a></code> if <em>job</em> can be skipped, else None.</p>
+<p>Only active under <code>--incremental</code>.
+A hit means the recorded
+fingerprint matches the freshly computed one <em>and</em> the job's previous
+outputs are still present in the artifact store, so downstream
+<code>dependencies:</code> injection keeps working without re-running the job.
+<code>--refresh</code> and any fingerprint mismatch fall through to a real run.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.complete_memoized"><code class="name flex">
+<span>def <span class="ident">complete_memoized</span></span>(<span>self,<br>outcome: <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a>) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def complete_memoized(self, outcome: JobOutcome) -&gt; None:
+    &#34;&#34;&#34;Emit callbacks and bookkeeping for a memoized (skipped) job.&#34;&#34;&#34;
+    cb = self.callbacks
+    cb.on_job_start(outcome.job)
+    self.completed_jobs.append(outcome.job.name)
+    cb.on_job_complete(outcome)</code></pre>
+</details>
+<div class="desc"><p>Emit callbacks and bookkeeping for a memoized (skipped) job.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.execute_pipeline"><code class="name flex">
 <span>def <span class="ident">execute_pipeline</span></span>(<span>self, pipeline: PipelineConfig) ‑> None</span>
 </code></dt>
 <dd>
@@ -423,113 +845,541 @@ customisation hooks as :class:<code><a title="bitrab.execution.stage_runner.Stag
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+    &#34;&#34;&#34;Run *pipeline*, raising the first hard failure after everything has settled.&#34;&#34;&#34;
+    clear_interrupt()
+    self.earlier_jobs = jobs_in_earlier_stages(pipeline)
+    self.job_order = {job.name: index for index, job in enumerate(pipeline.jobs)}
+    if self.fingerprints is not None:
+        self.fingerprints.prepare(pipeline)
+    try:
+        self.run_pipeline(pipeline)
+    finally:
+        # Jobs are still running only if the loop was interrupted or broke.
+        if self.running:
+            request_interrupt()
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+            self.pool = None
+        self.running = {}</code></pre>
+</details>
+<div class="desc"><p>Run <em>pipeline</em>, raising the first hard failure after everything has settled.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.finish_jobs"><code class="name flex">
+<span>def <span class="ident">finish_jobs</span></span>(<span>self) ‑> list[<a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def finish_jobs(self) -&gt; list[JobOutcome]:
+    &#34;&#34;&#34;Wait briefly for running jobs and settle those that are done.&#34;&#34;&#34;
+    self.callbacks.poll_during_parallel(self.running)
+    done, _pending = wait(self.running, timeout=0.05, return_when=FIRST_COMPLETED)
+    outcomes: list[JobOutcome] = []
+    for future in done:
+        job = self.running.pop(future)
+        history: list[RunResult] = []
+        error: Exception | None = None
+        try:
+            result = future.result()
+            history = result[0] if self.use_worktrees() else result
+        except Exception as exc:
+            error = exc
+        if not self.use_worktrees():
+            error = self.store_outputs(job, error is None) or error
+        self.job_executor.job_history.extend(history)
+        outcomes.append(self.settle(job, error, history, []))
+    return outcomes</code></pre>
+</details>
+<div class="desc"><p>Wait briefly for running jobs and settle those that are done.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.has_free_worker"><code class="name flex">
+<span>def <span class="ident">has_free_worker</span></span>(<span>self) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def has_free_worker(self) -&gt; bool:
+    &#34;&#34;&#34;Return True if another job can start right away.&#34;&#34;&#34;
+    return len(self.running) &lt; self.maximum_degree_of_parallelism</code></pre>
+</details>
+<div class="desc"><p>Return True if another job can start right away.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.make_job_dir"><code class="name flex">
+<span>def <span class="ident">make_job_dir</span></span>(<span>self, job: JobConfig) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def make_job_dir(self, job: JobConfig) -&gt; Path:
+    &#34;&#34;&#34;Create and return the per-job working directory under ``.bitrab/temp/``.&#34;&#34;&#34;
+    if not self.job_executor.dry_run:
+        ensure_bitrab_dir(self.job_executor.project_dir)
+    job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / &#34;temp&#34; / sanitize_job_name(job.name)
+    if not self.job_executor.dry_run:
+        job_dir.mkdir(parents=True, exist_ok=True)
+    return job_dir</code></pre>
+</details>
+<div class="desc"><p>Create and return the per-job working directory under <code>.bitrab/temp/</code>.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.make_pool"><code class="name flex">
+<span>def <span class="ident">make_pool</span></span>(<span>self) ‑> concurrent.futures.process.ProcessPoolExecutor | concurrent.futures.thread.ThreadPoolExecutor</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def make_pool(self) -&gt; ProcessPoolExecutor | ThreadPoolExecutor:
+    &#34;&#34;&#34;Create the executor pool that the backend configuration asks for.&#34;&#34;&#34;
+    max_workers = self.maximum_degree_of_parallelism
+    if self.parallel_backend.backend == &#34;thread&#34;:
+        return ThreadPoolExecutor(max_workers=max_workers)
+    interrupt = self.mp_ctx.Event()
+    share_interrupt_with_workers(interrupt)
+    return ProcessPoolExecutor(
+        max_workers=min(max_workers, MAX_PROCESS_WORKERS),
+        mp_context=self.mp_ctx,
+        initializer=initialize_worker,
+        initargs=(interrupt,),
+    )</code></pre>
+</details>
+<div class="desc"><p>Create the executor pool that the backend configuration asks for.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.record_fingerprint"><code class="name flex">
+<span>def <span class="ident">record_fingerprint</span></span>(<span>self, job: JobConfig, succeeded: bool, mutations: list[str] | None = None) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def record_fingerprint(self, job: JobConfig, succeeded: bool, mutations: list[str] | None = None) -&gt; None:
+    &#34;&#34;&#34;Record *job*&#39;s fingerprint after a genuine, trustworthy success.
+
+    Never records for failed jobs, dry runs, or jobs that tripped mutation
+    detection (their outputs are untrustworthy).
+    &#34;&#34;&#34;
+    if self.fingerprints is None or self.job_executor.dry_run:
+        return
+    if not succeeded or mutations:
+        return
+    self.fingerprints.record(job)</code></pre>
+</details>
+<div class="desc"><p>Record <em>job</em>'s fingerprint after a genuine, trustworthy success.</p>
+<p>Never records for failed jobs, dry runs, or jobs that tripped mutation
+detection (their outputs are untrustworthy).</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.run_job_here"><code class="name flex">
+<span>def <span class="ident">run_job_here</span></span>(<span>self, job: JobConfig) ‑> <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_job_here(self, job: JobConfig) -&gt; JobOutcome:
+    &#34;&#34;&#34;Execute one job in the calling thread.&#34;&#34;&#34;
+    memoized = self.check_memoized(job)
+    if memoized is not None:
+        self.complete_memoized(memoized)
+        return memoized
+
+    cb = self.callbacks
+    executor = self.job_executor
+    job_dir = self.make_job_dir(job)
+    cb.on_job_start(job)
+    dotenv_vars: dict[str, str] = {}
+    if not executor.dry_run:
+        reset_job_outputs(job.name, executor.project_dir)
+        sources = self.artifact_sources(job)
+        inject_dependencies(job, executor.project_dir, sources)
+        dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
+    writer = cb.make_output_writer(job, job_dir)
+    ctx = executor.build_context(job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None)
+    ctx = cb.enrich_context(ctx)
+
+    snap: MutationSnapshot | None = None
+    if self.mutation_config.enabled and not executor.dry_run:
+        snap = MutationSnapshot(project_dir=executor.project_dir, config=self.mutation_config)
+        snap.take()
+
+    history_start = len(executor.job_history)
+    error: Exception | None = None
+    try:
+        executor.execute_job(ctx=ctx)
+    except Exception as exc:
+        error = exc
+    error = self.store_outputs(job, error is None) or error
+
+    mutations: list[str] = []
+    if snap is not None:
+        mutations = snap.mutations()
+        report_mutations(job.name, mutations, writer)
+    return self.settle(job, error, executor.job_history[history_start:], mutations)</code></pre>
+</details>
+<div class="desc"><p>Execute one job in the calling thread.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.run_pipeline"><code class="name flex">
+<span>def <span class="ident">run_pipeline</span></span>(<span>self, pipeline: PipelineConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+    &#34;&#34;&#34;Decide what runs when.  Implemented by the execution modes.&#34;&#34;&#34;
+    raise NotImplementedError</code></pre>
+</details>
+<div class="desc"><p>Decide what runs when.
+Implemented by the execution modes.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.settle"><code class="name flex">
+<span>def <span class="ident">settle</span></span>(<span>self,<br>job: JobConfig,<br>error: Exception | None,<br>history: list[RunResult],<br>mutations: list[str]) ‑> <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def settle(
+    self, job: JobConfig, error: Exception | None, history: list[RunResult], mutations: list[str]
+) -&gt; JobOutcome:
+    &#34;&#34;&#34;Turn the result of an executed job into an outcome and announce it.&#34;&#34;&#34;
+    allowed = error is not None and is_failure_allowed(job, error)
+    outcome = JobOutcome(
+        job=job,
+        success=error is None or allowed,
+        error=error,
+        history=history,
+        allowed_failure=allowed,
+    )
+    self.completed_jobs.append(job.name)
+    self.record_fingerprint(job, error is None, mutations)
+    self.callbacks.on_job_complete(outcome)
+    return outcome</code></pre>
+</details>
+<div class="desc"><p>Turn the result of an executed job into an outcome and announce it.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.start_job"><code class="name flex">
+<span>def <span class="ident">start_job</span></span>(<span>self, job: JobConfig) ‑> <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a> | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def start_job(self, job: JobConfig) -&gt; JobOutcome | None:
+    &#34;&#34;&#34;Hand *job* to the pool.  Returns an outcome only if it did not need to run.&#34;&#34;&#34;
+    memoized = self.check_memoized(job)
+    if memoized is not None:
+        self.complete_memoized(memoized)
+        return memoized
+
+    if self.pool is None:
+        self.pool = self.make_pool()
+    cb = self.callbacks
+    job_dir = self.make_job_dir(job)
+    cb.on_job_start(job)
+    extra = cb.make_worker_args(job, job_dir)
+    worker = cb.get_worker_func() or default_worker
+    # Its own history: threads would otherwise append to one shared list, and
+    # processes would be sent the output of every job so far.
+    executor = copy.copy(self.job_executor)
+    executor.job_history = []
+
+    prepared = job
+    sources: list[str] = []
+    if not executor.dry_run:
+        reset_job_outputs(job.name, executor.project_dir)
+        sources = self.artifact_sources(job)
+    future: Future[Any]
+    if self.use_worktrees():
+        # worktree_worker injects and collects inside the isolated checkout.
+        root = self.worktree_config.root
+        future = self.pool.submit(
+            worktree_worker,
+            job,
+            executor,
+            job_dir,
+            inner_worker=worker,
+            project_dir=str(executor.project_dir),
+            worktree_root=str(root) if root is not None else None,
+            completed_jobs=sources,
+            **extra,
+        )
+    else:
+        if not executor.dry_run:
+            inject_dependencies(job, executor.project_dir, sources)
+            # Baked into the job so that they survive the process boundary.
+            dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
+            if dotenv_vars:
+                prepared = with_dotenv_variables(job, dotenv_vars)
+        future = self.pool.submit(worker, prepared, executor, job_dir, **extra)
+    self.running[future] = job
+    return None</code></pre>
+</details>
+<div class="desc"><p>Hand <em>job</em> to the pool.
+Returns an outcome only if it did not need to run.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.store_outputs"><code class="name flex">
+<span>def <span class="ident">store_outputs</span></span>(<span>self, job: JobConfig, succeeded: bool) ‑> Exception | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def store_outputs(self, job: JobConfig, succeeded: bool) -&gt; Exception | None:
+    &#34;&#34;&#34;Save artifacts and the dotenv report.  Jobs downstream rely on them, so an error counts.&#34;&#34;&#34;
+    if self.job_executor.dry_run:
+        return None
+    try:
+        collect_artifacts(job, self.job_executor.project_dir, succeeded)
+        collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
+    except OSError as exc:
+        return JobExecutionError(f&#34;Job {job.name}: could not store its artifacts: {exc}&#34;)
+    return None</code></pre>
+</details>
+<div class="desc"><p>Save artifacts and the dotenv report.
+Jobs downstream rely on them, so an error counts.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.BaseRunner.use_worktrees"><code class="name flex">
+<span>def <span class="ident">use_worktrees</span></span>(<span>self) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def use_worktrees(self) -&gt; bool:
+    &#34;&#34;&#34;Return True if we should create per-job worktrees for parallel jobs.&#34;&#34;&#34;
+    if not self.worktree_config.enabled:
+        return False
+    if self.job_executor.dry_run:
+        return False
+    if self.worktrees_available is None:
+        self.worktrees_available = can_use_worktrees(self.job_executor.project_dir)
+    return self.worktrees_available</code></pre>
+</details>
+<div class="desc"><p>Return True if we should create per-job worktrees for parallel jobs.</p></div>
+</dd>
+</dl>
+</dd>
+<dt id="bitrab.execution.stage_runner.DagPipelineRunner"><code class="flex name class">
+<span>class <span class="ident">DagPipelineRunner</span></span>
+<span>(</span><span>job_executor: JobExecutor,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a> | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None,<br>fingerprints: FingerprintManager | None = None)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class DagPipelineRunner(BaseRunner):
+    &#34;&#34;&#34;Execute a pipeline based on ``needs:`` dependencies.
+
+    Each job starts as soon as its own dependencies have settled and a worker is
+    free.  Jobs that become ready together start in pipeline order.
+    &#34;&#34;&#34;
+
+    def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+        &#34;&#34;&#34;Run all jobs respecting DAG dependencies.&#34;&#34;&#34;
+        cb = self.callbacks
+        cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
+        jobs = {job.name: job for job in pipeline.jobs}
+        progress = StageProgress(pipeline, cb)
+        failed: set[str] = set()
+        blocked: set[str] = set()  # jobs that were due but never ran
+        ready: list[tuple[int, str]] = []
+        has_manual_skipped = False
+        first_error: BaseException | None = None
+        success = False
+
+        try:
+            sorter = build_dag(pipeline)
+            sorter.prepare()  # raises CycleError
+
+            while sorter.is_active():
+                # Jobs that will not run settle at once and may release others.
+                names = sorter.get_ready()
+                for name in names:
+                    job = jobs.get(name)
+                    if job is None:  # needs a job that is not in this pipeline
+                        sorter.done(name)
+                        continue
+                    if job.when == &#34;manual&#34;:
+                        has_manual_skipped = True
+                        report_manual_skip(job)
+                    elif job.when != &#34;never&#34; and dag_job_is_runnable(job, self.earlier_jobs[name], failed, blocked):
+                        heapq.heappush(ready, (self.job_order[name], name))
+                        continue
+                    if job.when != &#34;never&#34;:  # excluded by rules: nothing waits for it
+                        blocked.add(name)
+                    progress.settled(job)
+                    sorter.done(name)
+                if names and sorter.is_active():
+                    continue
+
+                outcomes: list[JobOutcome] = []
+                cancelled = cb.is_cancelled()
+                hold = cancelled or (self.parallel_backend.dag_batches and bool(self.running))
+                while ready and not hold and self.has_free_worker():
+                    job = jobs[heapq.heappop(ready)[1]]
+                    progress.starting(job)
+                    if self.maximum_degree_of_parallelism == 1:
+                        outcomes.append(self.run_job_here(job))
+                        break
+                    outcome = self.start_job(job)
+                    if outcome is not None:
+                        outcomes.append(outcome)
+                if self.running:
+                    outcomes.extend(self.finish_jobs())
+                elif cancelled:
+                    break
+
+                for outcome in outcomes:
+                    if not outcome.success:
+                        failed.add(outcome.job.name)
+                        first_error = first_error or outcome.error
+                    progress.settled(outcome.job, outcome)
+                    sorter.done(outcome.job.name)
+
+            if cb.is_cancelled():
+                cb.on_cancelled()
+            elif first_error is None:
+                success = True
+            if first_error is not None:
+                raise first_error
+        finally:
+            if has_manual_skipped and success:
+                cb.on_pipeline_awaiting_manual()
+            cb.on_pipeline_complete(success)</code></pre>
+</details>
+<div class="desc"><p>Execute a pipeline based on <code>needs:</code> dependencies.</p>
+<p>Each job starts as soon as its own dependencies have settled and a worker is
+free.
+Jobs that become ready together start in pipeline order.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.BaseRunner" href="#bitrab.execution.stage_runner.BaseRunner">BaseRunner</a></li>
+</ul>
+<h3>Methods</h3>
+<dl>
+<dt id="bitrab.execution.stage_runner.DagPipelineRunner.run_pipeline"><code class="name flex">
+<span>def <span class="ident">run_pipeline</span></span>(<span>self, pipeline: PipelineConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
     &#34;&#34;&#34;Run all jobs respecting DAG dependencies.&#34;&#34;&#34;
     cb = self.callbacks
     cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
-
-    # Build the DAG (raises CycleError if cyclic)
-    ts = _build_dag(pipeline)
-    ts.prepare()
-
-    # Index jobs by name for fast lookup
-    job_map: dict[str, JobConfig] = {j.name: j for j in pipeline.jobs}
-    all_outcomes: list[JobOutcome] = []
-    success = True
+    jobs = {job.name: job for job in pipeline.jobs}
+    progress = StageProgress(pipeline, cb)
+    failed: set[str] = set()
+    blocked: set[str] = set()  # jobs that were due but never ran
+    ready: list[tuple[int, str]] = []
+    has_manual_skipped = False
     first_error: BaseException | None = None
-    failed_jobs: set[str] = set()  # jobs that hard-failed
+    success = False
 
     try:
-        while ts.is_active():
-            if cb.is_cancelled():
-                cb.on_cancelled()
-                success = False
-                return
+        sorter = build_dag(pipeline)
+        sorter.prepare()  # raises CycleError
 
-            ready_names = ts.get_ready()
-            if not ready_names:
-                break
-
-            # Filter by when-condition
-            ready_jobs = []
-            for name in ready_names:
-                job = job_map.get(name)
-                if job is None:
-                    # Dependency named a job that doesn&#39;t exist — mark done and skip
-                    ts.done(name)
+        while sorter.is_active():
+            # Jobs that will not run settle at once and may release others.
+            names = sorter.get_ready()
+            for name in names:
+                job = jobs.get(name)
+                if job is None:  # needs a job that is not in this pipeline
+                    sorter.done(name)
                     continue
-                when = job.when
-                skip = False
-                if when in {&#34;never&#34;, &#34;manual&#34;}:
-                    skip = True
-                elif when == &#34;on_failure&#34;:
-                    if not failed_jobs:
-                        skip = True
-                elif when == &#34;always&#34;:
-                    pass  # always runs
-                else:  # on_success
-                    # Check if any dependency failed
-                    if job.needs:
-                        if any(dep in failed_jobs for dep in job.needs):
-                            skip = True
-                    elif failed_jobs:
-                        skip = True
-
-                if skip:
-                    ts.done(name)
+                if job.when == &#34;manual&#34;:
+                    has_manual_skipped = True
+                    report_manual_skip(job)
+                elif job.when != &#34;never&#34; and dag_job_is_runnable(job, self.earlier_jobs[name], failed, blocked):
+                    heapq.heappush(ready, (self.job_order[name], name))
                     continue
-                ready_jobs.append(job)
-
-            if not ready_jobs:
+                if job.when != &#34;never&#34;:  # excluded by rules: nothing waits for it
+                    blocked.add(name)
+                progress.settled(job)
+                sorter.done(name)
+            if names and sorter.is_active():
                 continue
 
-            # Notify stage start (use first job&#39;s stage as label)
-            stages_in_batch = sorted({j.stage for j in ready_jobs})
-            for stage in stages_in_batch:
-                stage_jobs = [j for j in ready_jobs if j.stage == stage]
-                cb.on_stage_start(stage, stage_jobs)
+            outcomes: list[JobOutcome] = []
+            cancelled = cb.is_cancelled()
+            hold = cancelled or (self.parallel_backend.dag_batches and bool(self.running))
+            while ready and not hold and self.has_free_worker():
+                job = jobs[heapq.heappop(ready)[1]]
+                progress.starting(job)
+                if self.maximum_degree_of_parallelism == 1:
+                    outcomes.append(self.run_job_here(job))
+                    break
+                outcome = self.start_job(job)
+                if outcome is not None:
+                    outcomes.append(outcome)
+            if self.running:
+                outcomes.extend(self.finish_jobs())
+            elif cancelled:
+                break
 
-            # Execute ready jobs
-            outcomes = self._run_batch(ready_jobs)
-            all_outcomes.extend(outcomes)
-
-            # Notify stage completion
-            for stage in stages_in_batch:
-                stage_outcomes = [o for o in outcomes if o.job.stage == stage]
-                cb.on_stage_complete(stage, stage_outcomes)
-
-            # Process outcomes
             for outcome in outcomes:
-                ts.done(outcome.job.name)
                 if not outcome.success:
-                    failed_jobs.add(outcome.job.name)
-                    success = False
-                    if first_error is None:
-                        first_error = outcome.error
-                if outcome.allowed_failure:
-                    failed_jobs.add(outcome.job.name)
+                    failed.add(outcome.job.name)
+                    first_error = first_error or outcome.error
+                progress.settled(outcome.job, outcome)
+                sorter.done(outcome.job.name)
 
         if cb.is_cancelled():
             cb.on_cancelled()
-            success = False
-
+        elif first_error is None:
+            success = True
         if first_error is not None:
             raise first_error
-    except CycleError:
-        success = False
-        raise
-    except BaseException:
-        success = False
-        raise
     finally:
+        if has_manual_skipped and success:
+            cb.on_pipeline_awaiting_manual()
         cb.on_pipeline_complete(success)</code></pre>
 </details>
 <div class="desc"><p>Run all jobs respecting DAG dependencies.</p></div>
 </dd>
 </dl>
+<h3>Inherited members</h3>
+<ul class="hlist">
+<li><code><b><a title="bitrab.execution.stage_runner.BaseRunner" href="#bitrab.execution.stage_runner.BaseRunner">BaseRunner</a></b></code>:
+<ul class="hlist">
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.artifact_sources" href="#bitrab.execution.stage_runner.BaseRunner.artifact_sources">artifact_sources</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.check_memoized" href="#bitrab.execution.stage_runner.BaseRunner.check_memoized">check_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.complete_memoized" href="#bitrab.execution.stage_runner.BaseRunner.complete_memoized">complete_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.execute_pipeline" href="#bitrab.execution.stage_runner.BaseRunner.execute_pipeline">execute_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.finish_jobs" href="#bitrab.execution.stage_runner.BaseRunner.finish_jobs">finish_jobs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.has_free_worker" href="#bitrab.execution.stage_runner.BaseRunner.has_free_worker">has_free_worker</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_job_dir" href="#bitrab.execution.stage_runner.BaseRunner.make_job_dir">make_job_dir</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_pool" href="#bitrab.execution.stage_runner.BaseRunner.make_pool">make_pool</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.record_fingerprint" href="#bitrab.execution.stage_runner.BaseRunner.record_fingerprint">record_fingerprint</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.run_job_here" href="#bitrab.execution.stage_runner.BaseRunner.run_job_here">run_job_here</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.settle" href="#bitrab.execution.stage_runner.BaseRunner.settle">settle</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.start_job" href="#bitrab.execution.stage_runner.BaseRunner.start_job">start_job</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.store_outputs" href="#bitrab.execution.stage_runner.BaseRunner.store_outputs">store_outputs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.use_worktrees" href="#bitrab.execution.stage_runner.BaseRunner.use_worktrees">use_worktrees</a></code></li>
+</ul>
+</li>
+</ul>
 </dd>
 <dt id="bitrab.execution.stage_runner.JobOutcome"><code class="flex name class">
 <span>class <span class="ident">JobOutcome</span></span>
-<span>(</span><span>job: JobConfig,<br>success: bool,<br>error: BaseException | None = None,<br>history: list[RunResult] = &lt;factory&gt;,<br>allowed_failure: bool = False)</span>
+<span>(</span><span>job: JobConfig,<br>success: bool,<br>error: BaseException | None = None,<br>history: list[RunResult] = &lt;factory&gt;,<br>allowed_failure: bool = False,<br>memoized: bool = False)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -544,7 +1394,8 @@ class JobOutcome:
     success: bool
     error: BaseException | None = None
     history: list[RunResult] = field(default_factory=list)
-    allowed_failure: bool = False  # True if job failed but allow_failure was set</code></pre>
+    allowed_failure: bool = False  # True if job failed but allow_failure was set
+    memoized: bool = False  # True if the job was skipped via --incremental fingerprint match</code></pre>
 </details>
 <div class="desc"><p>Result of running a single job.</p></div>
 <h3>Instance variables</h3>
@@ -562,6 +1413,10 @@ class JobOutcome:
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.JobOutcome.job"><code class="name">var <span class="ident">job</span> : <a title="bitrab.models.pipeline.JobConfig" href="../models/pipeline.html#bitrab.models.pipeline.JobConfig">JobConfig</a></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.JobOutcome.memoized"><code class="name">var <span class="ident">memoized</span> : bool</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -585,6 +1440,8 @@ class JobOutcome:
     Every method has a no-op default so callers only need to override what they
     care about.
     &#34;&#34;&#34;
+
+    # pylint: disable=unused-argument
 
     def on_pipeline_start(self, pipeline: PipelineConfig, max_workers: int) -&gt; None:
         &#34;&#34;&#34;Called once before any stages run.&#34;&#34;&#34;
@@ -615,11 +1472,11 @@ class JobOutcome:
         &#34;&#34;&#34;Return True to abort the pipeline before the next stage.&#34;&#34;&#34;
         return False
 
-    def make_output_writer(self, _job: JobConfig, _job_dir: Path) -&gt; TextWriter | None:
+    def make_output_writer(self, job: JobConfig, job_dir: Path) -&gt; TextWriter | None:
         &#34;&#34;&#34;Return an output writer for this job, or None for default (sys.stdout).&#34;&#34;&#34;
         return None
 
-    def make_worker_args(self, _job: JobConfig, _job_dir: Path) -&gt; dict[str, Any]:
+    def make_worker_args(self, job: JobConfig, job_dir: Path) -&gt; dict[str, Any]:
         &#34;&#34;&#34;Return extra kwargs passed to the parallel worker function.
 
         The returned dict is merged into the arguments of the module-level
@@ -672,9 +1529,9 @@ care about.</p></div>
 <h3>Subclasses</h3>
 <ul class="hlist">
 <li><a title="bitrab.execution.events.EventCollector" href="events.html#bitrab.execution.events.EventCollector">EventCollector</a></li>
-<li>bitrab.execution.scheduler._StreamingCallbacks</li>
-<li>bitrab.tui.orchestrator._CIFileCallbacks</li>
-<li>bitrab.tui.orchestrator._TUICallbacks</li>
+<li><a title="bitrab.execution.scheduler.StreamingCallbacks" href="scheduler.html#bitrab.execution.scheduler.StreamingCallbacks">StreamingCallbacks</a></li>
+<li><a title="bitrab.tui.orchestrator.CIFileCallbacks" href="../tui/orchestrator.html#bitrab.tui.orchestrator.CIFileCallbacks">CIFileCallbacks</a></li>
+<li><a title="bitrab.tui.orchestrator.TUICallbacks" href="../tui/orchestrator.html#bitrab.tui.orchestrator.TUICallbacks">TUICallbacks</a></li>
 </ul>
 <h3>Methods</h3>
 <dl>
@@ -721,8 +1578,8 @@ swap the output writer, inject extra env vars, etc.</p></div>
 <div class="desc"><p>Return the module-level function to call in parallel workers.</p>
 <p>Must be picklable (module-level, not a closure).
 Signature must be:
-func(job, executor, job_dir, <strong>extra) -&gt; list[RunResult]
-where </strong>extra comes from :meth:<code>make_worker_args</code>.</p>
+func(job, executor, job_dir, **extra) -&gt; list[RunResult]
+where **extra comes from :meth:<code>make_worker_args</code>.</p>
 <p>Return None to use the default worker.</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled"><code class="name flex">
@@ -740,28 +1597,28 @@ where </strong>extra comes from :meth:<code>make_worker_args</code>.</p>
 <div class="desc"><p>Return True to abort the pipeline before the next stage.</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer"><code class="name flex">
-<span>def <span class="ident">make_output_writer</span></span>(<span>self, _job: JobConfig, _job_dir: Path) ‑> <a title="bitrab.execution.shell.TextWriter" href="shell.html#bitrab.execution.shell.TextWriter">TextWriter</a> | None</span>
+<span>def <span class="ident">make_output_writer</span></span>(<span>self, job: JobConfig, job_dir: Path) ‑> <a title="bitrab.execution.shell.TextWriter" href="shell.html#bitrab.execution.shell.TextWriter">TextWriter</a> | None</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def make_output_writer(self, _job: JobConfig, _job_dir: Path) -&gt; TextWriter | None:
+<pre><code class="python">def make_output_writer(self, job: JobConfig, job_dir: Path) -&gt; TextWriter | None:
     &#34;&#34;&#34;Return an output writer for this job, or None for default (sys.stdout).&#34;&#34;&#34;
     return None</code></pre>
 </details>
 <div class="desc"><p>Return an output writer for this job, or None for default (sys.stdout).</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args"><code class="name flex">
-<span>def <span class="ident">make_worker_args</span></span>(<span>self, _job: JobConfig, _job_dir: Path) ‑> dict[str, typing.Any]</span>
+<span>def <span class="ident">make_worker_args</span></span>(<span>self, job: JobConfig, job_dir: Path) ‑> dict[str, typing.Any]</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def make_worker_args(self, _job: JobConfig, _job_dir: Path) -&gt; dict[str, Any]:
+<pre><code class="python">def make_worker_args(self, job: JobConfig, job_dir: Path) -&gt; dict[str, Any]:
     &#34;&#34;&#34;Return extra kwargs passed to the parallel worker function.
 
     The returned dict is merged into the arguments of the module-level
@@ -934,14 +1791,14 @@ or use a very short timeout.</p></div>
 </dd>
 <dt id="bitrab.execution.stage_runner.StagePipelineRunner"><code class="flex name class">
 <span>class <span class="ident">StagePipelineRunner</span></span>
-<span>(</span><span>job_executor: JobExecutor,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a> | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None)</span>
+<span>(</span><span>job_executor: JobExecutor,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a> | None = None,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None,<br>fingerprints: FingerprintManager | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">class StagePipelineRunner:
+<pre><code class="python">class StagePipelineRunner(BaseRunner):
     &#34;&#34;&#34;Execute a pipeline stage-by-stage with pluggable callbacks.
 
     This class contains all the logic that was previously duplicated across
@@ -949,66 +1806,24 @@ or use a very short timeout.</p></div>
     ``TUIOrchestrator.execute_pipeline_ci()``.
     &#34;&#34;&#34;
 
-    def __init__(
-        self,
-        job_executor: JobExecutor,
-        callbacks: PipelineCallbacks | None = None,
-        maximum_degree_of_parallelism: int | None = None,
-        mp_ctx: Any = None,
-        mutation_config: MutationConfig | None = None,
-        parallel_backend: ParallelBackendConfig | None = None,
-        worktree_config: WorktreeConfig | None = None,
-    ) -&gt; None:
-        self.job_executor = job_executor
-        self.callbacks = callbacks or PipelineCallbacks()
-        cpu_cnt = os.cpu_count() or 1
-        self.maximum_degree_of_parallelism = (
-            cpu_cnt if maximum_degree_of_parallelism is None else max(1, maximum_degree_of_parallelism)
-        )
-        if mp_ctx is None:
-            if sys.platform == &#34;win32&#34;:
-                mp_ctx = mp.get_context(&#34;spawn&#34;)
-            else:
-                mp_ctx = mp.get_context(&#34;spawn&#34;)
-        self._mp_ctx = mp_ctx
-        self._mutation_config = mutation_config or MutationConfig()
-        self._parallel_backend = parallel_backend or ParallelBackendConfig()
-        self._worktree_config = worktree_config or WorktreeConfig()
-        # Cache the one-time &#34;is this repo worktree-capable?&#34; check so we
-        # don&#39;t shell out to git per job.
-        self._worktrees_available: bool | None = None
-        # Tracks names of all jobs that have completed (for artifact injection)
-        self._completed_jobs: list[str] = []
-
-    def _use_worktrees(self) -&gt; bool:
-        &#34;&#34;&#34;Return True if we should create per-job worktrees for parallel jobs.&#34;&#34;&#34;
-        if not self._worktree_config.enabled:
-            return False
-        if self.job_executor.dry_run:
-            return False
-        if self._worktrees_available is None:
-            self._worktrees_available = can_use_worktrees(self.job_executor.project_dir)
-        return self._worktrees_available
-
     def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
-        &#34;&#34;&#34;Run all stages sequentially; jobs within a stage run in parallel.
-
-        If any job declares ``needs:``, automatically switches to DAG execution
-        via :class:`DagPipelineRunner`.
-        &#34;&#34;&#34;
-        if has_dag_jobs(pipeline):
-            dag_runner = DagPipelineRunner(
-                job_executor=self.job_executor,
-                callbacks=self.callbacks,
-                maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-                mp_ctx=self._mp_ctx,
-                mutation_config=self._mutation_config,
-                parallel_backend=self._parallel_backend,
-                worktree_config=self._worktree_config,
-            )
-            dag_runner.execute_pipeline(pipeline)
+        &#34;&#34;&#34;Run all stages in order, or switch to :class:`DagPipelineRunner` if any job has ``needs:``.&#34;&#34;&#34;
+        if not has_dag_jobs(pipeline):
+            super().execute_pipeline(pipeline)
             return
+        DagPipelineRunner(
+            job_executor=self.job_executor,
+            callbacks=self.callbacks,
+            maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
+            mp_ctx=self.mp_ctx,
+            mutation_config=self.mutation_config,
+            parallel_backend=self.parallel_backend,
+            worktree_config=self.worktree_config,
+            fingerprints=self.fingerprints,
+        ).execute_pipeline(pipeline)
 
+    def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+        &#34;&#34;&#34;Run stages one after another; jobs within a stage run in parallel.&#34;&#34;&#34;
         cb = self.callbacks
         cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
 
@@ -1026,16 +1841,20 @@ or use a very short timeout.</p></div>
                     return
 
                 all_stage_jobs = jobs_by_stage.get(stage, [])
-                stage_jobs = _filter_jobs_by_when(all_stage_jobs, prior_had_failure)
+                stage_jobs = filter_jobs_by_when(all_stage_jobs, prior_had_failure)
+
+                manual_skipped = [j for j in all_stage_jobs if j.when == &#34;manual&#34;]
+                if manual_skipped:
+                    has_manual_skipped = True
+                    for job in manual_skipped:
+                        report_manual_skip(job)
 
                 if not stage_jobs:
-                    if any(j.when == &#34;manual&#34; for j in all_stage_jobs):
-                        has_manual_skipped = True
                     cb.on_stage_skip(stage)
                     continue
 
                 cb.on_stage_start(stage, stage_jobs)
-                outcomes = self._run_stage(stage_jobs)
+                outcomes = self.run_stage(stage_jobs)
                 cb.on_stage_complete(stage, outcomes)
 
                 hard_failures = [o for o in outcomes if not o.success]
@@ -1044,10 +1863,6 @@ or use a very short timeout.</p></div>
                     success = False
                     if first_error is None:
                         first_error = hard_failures[0].error
-
-                # Allowed failures count as &#34;failure&#34; for on_failure job filtering
-                if any(o.allowed_failure for o in outcomes):
-                    prior_had_failure = True
 
             if cb.is_cancelled():
                 cb.on_cancelled()
@@ -1063,176 +1878,38 @@ or use a very short timeout.</p></div>
                 cb.on_pipeline_awaiting_manual()
             cb.on_pipeline_complete(success)
 
-    def _run_stage(self, stage_jobs: list[JobConfig]) -&gt; list[JobOutcome]:
+    def run_stage(self, stage_jobs: list[JobConfig]) -&gt; list[JobOutcome]:
         &#34;&#34;&#34;Execute all jobs in a single stage, serial or parallel.&#34;&#34;&#34;
+        outcomes: list[JobOutcome] = []
         if self.maximum_degree_of_parallelism == 1 or len(stage_jobs) == 1:
-            return self._run_stage_serial(stage_jobs)
-        return self._run_stage_parallel(stage_jobs)
-
-    def _run_stage_serial(self, stage_jobs: list[JobConfig]) -&gt; list[JobOutcome]:
-        &#34;&#34;&#34;Run jobs one at a time in the calling process.&#34;&#34;&#34;
-        cb = self.callbacks
-        outcomes: list[JobOutcome] = []
-
-        for job in stage_jobs:
-            job_dir = self._make_job_dir(job)
-            cb.on_job_start(job)
-            dotenv_vars: dict[str, str] = {}
-            if not self.job_executor.dry_run:
-                inject_dependencies(job, self.job_executor.project_dir, self._completed_jobs)
-                dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self._completed_jobs)
-            writer = cb.make_output_writer(job, job_dir)
-            ctx = self.job_executor.build_context(
-                job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None
-            )
-            ctx = cb.enrich_context(ctx)
-            succeeded = True
-
-            snap: MutationSnapshot | None = None
-            if self._mutation_config.enabled and not self.job_executor.dry_run:
-                snap = MutationSnapshot(
-                    project_dir=self.job_executor.project_dir,
-                    config=self._mutation_config,
-                )
-                snap.take()
-
-            try:
-                self.job_executor.execute_job(ctx=ctx)
-                outcome = JobOutcome(job=job, success=True, history=list(self.job_executor.job_history))
-            except BaseException as exc:
-                succeeded = False
-                allowed = _is_failure_allowed(job, exc)
-                outcome = JobOutcome(
-                    job=job,
-                    success=allowed,
-                    error=exc,
-                    history=list(self.job_executor.job_history),
-                    allowed_failure=allowed,
-                )
-            finally:
-                if not self.job_executor.dry_run:
-                    collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                    collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                self._completed_jobs.append(job.name)
-
-            if snap is not None:
-                _report_mutations(job.name, snap, writer)
-
-            outcomes.append(outcome)
-            cb.on_job_complete(outcome)
-
-            if not outcome.success:
-                break  # stop stage on first hard failure
-
-        return outcomes
-
-    def _make_pool(self, max_workers: int):
-        &#34;&#34;&#34;Create the appropriate executor pool based on backend config.&#34;&#34;&#34;
-        if self._parallel_backend.backend == &#34;thread&#34;:
-            return ThreadPoolExecutor(max_workers=max_workers)
-        return ProcessPoolExecutor(
-            max_workers=max_workers,
-            mp_context=self._mp_ctx,
-        )
-
-    def _run_stage_parallel(self, stage_jobs: list[JobConfig]) -&gt; list[JobOutcome]:
-        &#34;&#34;&#34;Run jobs across processes/threads using the configured pool executor.&#34;&#34;&#34;
-        cb = self.callbacks
-        outcomes: list[JobOutcome] = []
-
-        _wf = cb.get_worker_func()
-        inner_worker: WorkerFunc = _wf if _wf is not None else _default_worker
-        use_worktrees = self._use_worktrees()
-
-        with self._make_pool(self.maximum_degree_of_parallelism) as pool:
-            futures = {}
             for job in stage_jobs:
-                job_dir = self._make_job_dir(job)
-                cb.on_job_start(job)
-                if not self.job_executor.dry_run and not use_worktrees:
-                    # Outside worktree mode, inject/collect bracket the outer
-                    # pool.submit.  Under worktrees, _worktree_worker handles
-                    # both inside the isolated checkout.
-                    inject_dependencies(job, self.job_executor.project_dir, self._completed_jobs)
-                    # Bake upstream dotenv-report variables into this job&#39;s variables
-                    # so they survive the process boundary.  Job-level variables win
-                    # (they are already in job.variables and override dotenv).
-                    dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self._completed_jobs)
-                    if dotenv_vars:
-                        import dataclasses
+                if self.callbacks.is_cancelled():
+                    break
+                outcomes.append(self.run_job_here(job))
+                if not outcomes[-1].success:
+                    break  # stop stage on first hard failure
+            return outcomes
 
-                        merged = {**dotenv_vars, **job.variables}
-                        job = dataclasses.replace(job, variables=merged)
-                extra = cb.make_worker_args(job, job_dir)
-
-                if use_worktrees:
-                    fut = pool.submit(
-                        _worktree_worker,
-                        job,
-                        self.job_executor,
-                        job_dir,
-                        _inner_worker=inner_worker,
-                        _project_dir=str(self.job_executor.project_dir),
-                        _worktree_root=(
-                            str(self._worktree_config.root) if self._worktree_config.root is not None else None
-                        ),
-                        _completed_jobs=list(self._completed_jobs),
-                        **extra,
-                    )
-                else:
-                    fut = pool.submit(inner_worker, job, self.job_executor, job_dir, **extra)
-                futures[fut] = job
-
-            # Poll while futures are running (allows TUI queue draining etc.)
-            pending = set(futures.keys())
-            while pending:
-                cb.poll_during_parallel(futures)
-                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                if not done:
-                    continue
-                for fut in done:
-                    job = futures[fut]
-                    succeeded = True
-                    try:
-                        result = fut.result()
-                        if use_worktrees:
-                            history, _wt_path = result  # type: ignore[misc]
-                        else:
-                            history = result
-                        self.job_executor.job_history.extend(history)
-                        outcome = JobOutcome(job=job, success=True, history=history)
-                    except BaseException as exc:
-                        succeeded = False
-                        allowed = _is_failure_allowed(job, exc)
-                        outcome = JobOutcome(
-                            job=job,
-                            success=allowed,
-                            error=exc,
-                            allowed_failure=allowed,
-                        )
-                    if not self.job_executor.dry_run and not use_worktrees:
-                        # Under worktrees the worker already collected before tearing
-                        # the worktree down, including the failure path.
-                        collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                        collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                    self._completed_jobs.append(job.name)
-
+        waiting = deque(stage_jobs)
+        while waiting or self.running:
+            if self.callbacks.is_cancelled():
+                waiting.clear()
+            while waiting and self.has_free_worker():
+                outcome = self.start_job(waiting.popleft())
+                if outcome is not None:
                     outcomes.append(outcome)
-                    cb.on_job_complete(outcome)
-
-        return outcomes
-
-    def _make_job_dir(self, job: JobConfig) -&gt; Path:
-        &#34;&#34;&#34;Create and return the per-job directory.&#34;&#34;&#34;
-        job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / sanitize_job_name(job.name)
-        if not self.job_executor.dry_run:
-            job_dir.mkdir(parents=True, exist_ok=True)
-        return job_dir</code></pre>
+            if self.running:
+                outcomes.extend(self.finish_jobs())
+        return outcomes</code></pre>
 </details>
 <div class="desc"><p>Execute a pipeline stage-by-stage with pluggable callbacks.</p>
 <p>This class contains all the logic that was previously duplicated across
 <code>StageOrchestrator</code>, <code>TUIOrchestrator.execute_pipeline_tui()</code>, and
 <code>TUIOrchestrator.execute_pipeline_ci()</code>.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.BaseRunner" href="#bitrab.execution.stage_runner.BaseRunner">BaseRunner</a></li>
+</ul>
 <h3>Methods</h3>
 <dl>
 <dt id="bitrab.execution.stage_runner.StagePipelineRunner.execute_pipeline"><code class="name flex">
@@ -1244,24 +1921,33 @@ or use a very short timeout.</p></div>
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def execute_pipeline(self, pipeline: PipelineConfig) -&gt; None:
-    &#34;&#34;&#34;Run all stages sequentially; jobs within a stage run in parallel.
-
-    If any job declares ``needs:``, automatically switches to DAG execution
-    via :class:`DagPipelineRunner`.
-    &#34;&#34;&#34;
-    if has_dag_jobs(pipeline):
-        dag_runner = DagPipelineRunner(
-            job_executor=self.job_executor,
-            callbacks=self.callbacks,
-            maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-            mp_ctx=self._mp_ctx,
-            mutation_config=self._mutation_config,
-            parallel_backend=self._parallel_backend,
-            worktree_config=self._worktree_config,
-        )
-        dag_runner.execute_pipeline(pipeline)
+    &#34;&#34;&#34;Run all stages in order, or switch to :class:`DagPipelineRunner` if any job has ``needs:``.&#34;&#34;&#34;
+    if not has_dag_jobs(pipeline):
+        super().execute_pipeline(pipeline)
         return
-
+    DagPipelineRunner(
+        job_executor=self.job_executor,
+        callbacks=self.callbacks,
+        maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
+        mp_ctx=self.mp_ctx,
+        mutation_config=self.mutation_config,
+        parallel_backend=self.parallel_backend,
+        worktree_config=self.worktree_config,
+        fingerprints=self.fingerprints,
+    ).execute_pipeline(pipeline)</code></pre>
+</details>
+<div class="desc"><p>Run all stages in order, or switch to :class:<code><a title="bitrab.execution.stage_runner.DagPipelineRunner" href="#bitrab.execution.stage_runner.DagPipelineRunner">DagPipelineRunner</a></code> if any job has <code>needs:</code>.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.StagePipelineRunner.run_pipeline"><code class="name flex">
+<span>def <span class="ident">run_pipeline</span></span>(<span>self, pipeline: PipelineConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_pipeline(self, pipeline: PipelineConfig) -&gt; None:
+    &#34;&#34;&#34;Run stages one after another; jobs within a stage run in parallel.&#34;&#34;&#34;
     cb = self.callbacks
     cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
 
@@ -1279,16 +1965,20 @@ or use a very short timeout.</p></div>
                 return
 
             all_stage_jobs = jobs_by_stage.get(stage, [])
-            stage_jobs = _filter_jobs_by_when(all_stage_jobs, prior_had_failure)
+            stage_jobs = filter_jobs_by_when(all_stage_jobs, prior_had_failure)
+
+            manual_skipped = [j for j in all_stage_jobs if j.when == &#34;manual&#34;]
+            if manual_skipped:
+                has_manual_skipped = True
+                for job in manual_skipped:
+                    report_manual_skip(job)
 
             if not stage_jobs:
-                if any(j.when == &#34;manual&#34; for j in all_stage_jobs):
-                    has_manual_skipped = True
                 cb.on_stage_skip(stage)
                 continue
 
             cb.on_stage_start(stage, stage_jobs)
-            outcomes = self._run_stage(stage_jobs)
+            outcomes = self.run_stage(stage_jobs)
             cb.on_stage_complete(stage, outcomes)
 
             hard_failures = [o for o in outcomes if not o.success]
@@ -1297,10 +1987,6 @@ or use a very short timeout.</p></div>
                 success = False
                 if first_error is None:
                     first_error = hard_failures[0].error
-
-            # Allowed failures count as &#34;failure&#34; for on_failure job filtering
-            if any(o.allowed_failure for o in outcomes):
-                prior_had_failure = True
 
         if cb.is_cancelled():
             cb.on_cancelled()
@@ -1316,9 +2002,147 @@ or use a very short timeout.</p></div>
             cb.on_pipeline_awaiting_manual()
         cb.on_pipeline_complete(success)</code></pre>
 </details>
-<div class="desc"><p>Run all stages sequentially; jobs within a stage run in parallel.</p>
-<p>If any job declares <code>needs:</code>, automatically switches to DAG execution
-via :class:<code><a title="bitrab.execution.stage_runner.DagPipelineRunner" href="#bitrab.execution.stage_runner.DagPipelineRunner">DagPipelineRunner</a></code>.</p></div>
+<div class="desc"><p>Run stages one after another; jobs within a stage run in parallel.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.StagePipelineRunner.run_stage"><code class="name flex">
+<span>def <span class="ident">run_stage</span></span>(<span>self, stage_jobs: list[JobConfig]) ‑> list[<a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_stage(self, stage_jobs: list[JobConfig]) -&gt; list[JobOutcome]:
+    &#34;&#34;&#34;Execute all jobs in a single stage, serial or parallel.&#34;&#34;&#34;
+    outcomes: list[JobOutcome] = []
+    if self.maximum_degree_of_parallelism == 1 or len(stage_jobs) == 1:
+        for job in stage_jobs:
+            if self.callbacks.is_cancelled():
+                break
+            outcomes.append(self.run_job_here(job))
+            if not outcomes[-1].success:
+                break  # stop stage on first hard failure
+        return outcomes
+
+    waiting = deque(stage_jobs)
+    while waiting or self.running:
+        if self.callbacks.is_cancelled():
+            waiting.clear()
+        while waiting and self.has_free_worker():
+            outcome = self.start_job(waiting.popleft())
+            if outcome is not None:
+                outcomes.append(outcome)
+        if self.running:
+            outcomes.extend(self.finish_jobs())
+    return outcomes</code></pre>
+</details>
+<div class="desc"><p>Execute all jobs in a single stage, serial or parallel.</p></div>
+</dd>
+</dl>
+<h3>Inherited members</h3>
+<ul class="hlist">
+<li><code><b><a title="bitrab.execution.stage_runner.BaseRunner" href="#bitrab.execution.stage_runner.BaseRunner">BaseRunner</a></b></code>:
+<ul class="hlist">
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.artifact_sources" href="#bitrab.execution.stage_runner.BaseRunner.artifact_sources">artifact_sources</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.check_memoized" href="#bitrab.execution.stage_runner.BaseRunner.check_memoized">check_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.complete_memoized" href="#bitrab.execution.stage_runner.BaseRunner.complete_memoized">complete_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.finish_jobs" href="#bitrab.execution.stage_runner.BaseRunner.finish_jobs">finish_jobs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.has_free_worker" href="#bitrab.execution.stage_runner.BaseRunner.has_free_worker">has_free_worker</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_job_dir" href="#bitrab.execution.stage_runner.BaseRunner.make_job_dir">make_job_dir</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_pool" href="#bitrab.execution.stage_runner.BaseRunner.make_pool">make_pool</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.record_fingerprint" href="#bitrab.execution.stage_runner.BaseRunner.record_fingerprint">record_fingerprint</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.run_job_here" href="#bitrab.execution.stage_runner.BaseRunner.run_job_here">run_job_here</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.settle" href="#bitrab.execution.stage_runner.BaseRunner.settle">settle</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.start_job" href="#bitrab.execution.stage_runner.BaseRunner.start_job">start_job</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.store_outputs" href="#bitrab.execution.stage_runner.BaseRunner.store_outputs">store_outputs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.use_worktrees" href="#bitrab.execution.stage_runner.BaseRunner.use_worktrees">use_worktrees</a></code></li>
+</ul>
+</li>
+</ul>
+</dd>
+<dt id="bitrab.execution.stage_runner.StageProgress"><code class="flex name class">
+<span>class <span class="ident">StageProgress</span></span>
+<span>(</span><span>pipeline: PipelineConfig,<br>callbacks: <a title="bitrab.execution.stage_runner.PipelineCallbacks" href="#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a>)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class StageProgress:
+    &#34;&#34;&#34;Derives stage callbacks for a DAG, where several stages can be active at once.
+
+    A stage starts with its first job and completes when its last job has settled.
+    &#34;&#34;&#34;
+
+    def __init__(self, pipeline: PipelineConfig, callbacks: PipelineCallbacks) -&gt; None:
+        self.callbacks = callbacks
+        self.jobs = organize_jobs_by_stage(pipeline)
+        self.unsettled = {stage: {job.name for job in jobs} for stage, jobs in self.jobs.items()}
+        self.started: set[str] = set()
+        self.outcomes: dict[str, list[JobOutcome]] = {stage: [] for stage in self.jobs}
+
+    def starting(self, job: JobConfig) -&gt; None:
+        &#34;&#34;&#34;Note that *job* is about to run.&#34;&#34;&#34;
+        if job.stage not in self.started:
+            self.started.add(job.stage)
+            due = [other for other in self.jobs[job.stage] if other.when not in {&#34;never&#34;, &#34;manual&#34;}]
+            self.callbacks.on_stage_start(job.stage, due)
+
+    def settled(self, job: JobConfig, outcome: JobOutcome | None = None) -&gt; None:
+        &#34;&#34;&#34;Note that *job* finished with *outcome*, or will not run.&#34;&#34;&#34;
+        self.unsettled[job.stage].discard(job.name)
+        if outcome is not None:
+            self.outcomes[job.stage].append(outcome)
+        if self.unsettled[job.stage]:
+            return
+        if job.stage in self.started:
+            self.callbacks.on_stage_complete(job.stage, self.outcomes[job.stage])
+        else:
+            self.callbacks.on_stage_skip(job.stage)</code></pre>
+</details>
+<div class="desc"><p>Derives stage callbacks for a DAG, where several stages can be active at once.</p>
+<p>A stage starts with its first job and completes when its last job has settled.</p></div>
+<h3>Methods</h3>
+<dl>
+<dt id="bitrab.execution.stage_runner.StageProgress.settled"><code class="name flex">
+<span>def <span class="ident">settled</span></span>(<span>self,<br>job: JobConfig,<br>outcome: <a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a> | None = None) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def settled(self, job: JobConfig, outcome: JobOutcome | None = None) -&gt; None:
+    &#34;&#34;&#34;Note that *job* finished with *outcome*, or will not run.&#34;&#34;&#34;
+    self.unsettled[job.stage].discard(job.name)
+    if outcome is not None:
+        self.outcomes[job.stage].append(outcome)
+    if self.unsettled[job.stage]:
+        return
+    if job.stage in self.started:
+        self.callbacks.on_stage_complete(job.stage, self.outcomes[job.stage])
+    else:
+        self.callbacks.on_stage_skip(job.stage)</code></pre>
+</details>
+<div class="desc"><p>Note that <em>job</em> finished with <em>outcome</em>, or will not run.</p></div>
+</dd>
+<dt id="bitrab.execution.stage_runner.StageProgress.starting"><code class="name flex">
+<span>def <span class="ident">starting</span></span>(<span>self, job: JobConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def starting(self, job: JobConfig) -&gt; None:
+    &#34;&#34;&#34;Note that *job* is about to run.&#34;&#34;&#34;
+    if job.stage not in self.started:
+        self.started.add(job.stage)
+        due = [other for other in self.jobs[job.stage] if other.when not in {&#34;never&#34;, &#34;manual&#34;}]
+        self.callbacks.on_stage_start(job.stage, due)</code></pre>
+</details>
+<div class="desc"><p>Note that <em>job</em> is about to run.</p></div>
 </dd>
 </dl>
 </dd>
@@ -1337,26 +2161,57 @@ via :class:<code><a title="bitrab.execution.stage_runner.DagPipelineRunner" href
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.execution.stage_runner.build_dag" href="#bitrab.execution.stage_runner.build_dag">build_dag</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.dag_job_is_runnable" href="#bitrab.execution.stage_runner.dag_job_is_runnable">dag_job_is_runnable</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.default_worker" href="#bitrab.execution.stage_runner.default_worker">default_worker</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.filter_jobs_by_when" href="#bitrab.execution.stage_runner.filter_jobs_by_when">filter_jobs_by_when</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.has_dag_jobs" href="#bitrab.execution.stage_runner.has_dag_jobs">has_dag_jobs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.is_failure_allowed" href="#bitrab.execution.stage_runner.is_failure_allowed">is_failure_allowed</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.jobs_in_earlier_stages" href="#bitrab.execution.stage_runner.jobs_in_earlier_stages">jobs_in_earlier_stages</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.organize_jobs_by_stage" href="#bitrab.execution.stage_runner.organize_jobs_by_stage">organize_jobs_by_stage</a></code></li>
-<li><code><a title="bitrab.execution.stage_runner.sanitize_job_name" href="#bitrab.execution.stage_runner.sanitize_job_name">sanitize_job_name</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.report_manual_skip" href="#bitrab.execution.stage_runner.report_manual_skip">report_manual_skip</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.report_mutations" href="#bitrab.execution.stage_runner.report_mutations">report_mutations</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.scope_executor_to_worktree" href="#bitrab.execution.stage_runner.scope_executor_to_worktree">scope_executor_to_worktree</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.with_dotenv_variables" href="#bitrab.execution.stage_runner.with_dotenv_variables">with_dotenv_variables</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.worktree_worker" href="#bitrab.execution.stage_runner.worktree_worker">worktree_worker</a></code></li>
 </ul>
 </li>
 <li><h3><a href="#header-classes">Classes</a></h3>
 <ul>
 <li>
+<h4><code><a title="bitrab.execution.stage_runner.BaseRunner" href="#bitrab.execution.stage_runner.BaseRunner">BaseRunner</a></code></h4>
+<ul class="two-column">
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.artifact_sources" href="#bitrab.execution.stage_runner.BaseRunner.artifact_sources">artifact_sources</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.check_memoized" href="#bitrab.execution.stage_runner.BaseRunner.check_memoized">check_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.complete_memoized" href="#bitrab.execution.stage_runner.BaseRunner.complete_memoized">complete_memoized</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.execute_pipeline" href="#bitrab.execution.stage_runner.BaseRunner.execute_pipeline">execute_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.finish_jobs" href="#bitrab.execution.stage_runner.BaseRunner.finish_jobs">finish_jobs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.has_free_worker" href="#bitrab.execution.stage_runner.BaseRunner.has_free_worker">has_free_worker</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_job_dir" href="#bitrab.execution.stage_runner.BaseRunner.make_job_dir">make_job_dir</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.make_pool" href="#bitrab.execution.stage_runner.BaseRunner.make_pool">make_pool</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.record_fingerprint" href="#bitrab.execution.stage_runner.BaseRunner.record_fingerprint">record_fingerprint</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.run_job_here" href="#bitrab.execution.stage_runner.BaseRunner.run_job_here">run_job_here</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.run_pipeline" href="#bitrab.execution.stage_runner.BaseRunner.run_pipeline">run_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.settle" href="#bitrab.execution.stage_runner.BaseRunner.settle">settle</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.start_job" href="#bitrab.execution.stage_runner.BaseRunner.start_job">start_job</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.store_outputs" href="#bitrab.execution.stage_runner.BaseRunner.store_outputs">store_outputs</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.BaseRunner.use_worktrees" href="#bitrab.execution.stage_runner.BaseRunner.use_worktrees">use_worktrees</a></code></li>
+</ul>
+</li>
+<li>
 <h4><code><a title="bitrab.execution.stage_runner.DagPipelineRunner" href="#bitrab.execution.stage_runner.DagPipelineRunner">DagPipelineRunner</a></code></h4>
 <ul class="">
-<li><code><a title="bitrab.execution.stage_runner.DagPipelineRunner.execute_pipeline" href="#bitrab.execution.stage_runner.DagPipelineRunner.execute_pipeline">execute_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.DagPipelineRunner.run_pipeline" href="#bitrab.execution.stage_runner.DagPipelineRunner.run_pipeline">run_pipeline</a></code></li>
 </ul>
 </li>
 <li>
 <h4><code><a title="bitrab.execution.stage_runner.JobOutcome" href="#bitrab.execution.stage_runner.JobOutcome">JobOutcome</a></code></h4>
-<ul class="">
+<ul class="two-column">
 <li><code><a title="bitrab.execution.stage_runner.JobOutcome.allowed_failure" href="#bitrab.execution.stage_runner.JobOutcome.allowed_failure">allowed_failure</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.JobOutcome.error" href="#bitrab.execution.stage_runner.JobOutcome.error">error</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.JobOutcome.history" href="#bitrab.execution.stage_runner.JobOutcome.history">history</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.JobOutcome.job" href="#bitrab.execution.stage_runner.JobOutcome.job">job</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.JobOutcome.memoized" href="#bitrab.execution.stage_runner.JobOutcome.memoized">memoized</a></code></li>
 <li><code><a title="bitrab.execution.stage_runner.JobOutcome.success" href="#bitrab.execution.stage_runner.JobOutcome.success">success</a></code></li>
 </ul>
 </li>
@@ -1384,6 +2239,15 @@ via :class:<code><a title="bitrab.execution.stage_runner.DagPipelineRunner" href
 <h4><code><a title="bitrab.execution.stage_runner.StagePipelineRunner" href="#bitrab.execution.stage_runner.StagePipelineRunner">StagePipelineRunner</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.execution.stage_runner.StagePipelineRunner.execute_pipeline" href="#bitrab.execution.stage_runner.StagePipelineRunner.execute_pipeline">execute_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.StagePipelineRunner.run_pipeline" href="#bitrab.execution.stage_runner.StagePipelineRunner.run_pipeline">run_pipeline</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.StagePipelineRunner.run_stage" href="#bitrab.execution.stage_runner.StagePipelineRunner.run_stage">run_stage</a></code></li>
+</ul>
+</li>
+<li>
+<h4><code><a title="bitrab.execution.stage_runner.StageProgress" href="#bitrab.execution.stage_runner.StageProgress">StageProgress</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.execution.stage_runner.StageProgress.settled" href="#bitrab.execution.stage_runner.StageProgress.settled">settled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.StageProgress.starting" href="#bitrab.execution.stage_runner.StageProgress.starting">starting</a></code></li>
 </ul>
 </li>
 </ul>

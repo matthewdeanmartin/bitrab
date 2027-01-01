@@ -54,6 +54,42 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.config.capabilities.check_cache_block"><code class="name flex">
+<span>def <span class="ident">check_cache_block</span></span>(<span>owner: str,<br>raw: Any,<br>diags: list[<a title="bitrab.config.capabilities.CapabilityDiagnostic" href="#bitrab.config.capabilities.CapabilityDiagnostic">CapabilityDiagnostic</a>]) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def check_cache_block(owner: str, raw: Any, diags: list[CapabilityDiagnostic]) -&gt; None:
+    &#34;&#34;&#34;Append WARNING diagnostics for unsupported ``cache:`` sub-keys.
+
+    *owner* is a human-readable prefix such as ``&#34;Top-level&#34;`` or
+    ``&#34;Job &#39;build&#39;&#34;``.  The cache block itself is supported (executed
+    locally); only the sub-keys in :data:`_UNSUPPORTED_CACHE_KEYS` are
+    ignored.
+    &#34;&#34;&#34;
+    entries = raw if isinstance(raw, list) else [raw]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for key in sorted(_UNSUPPORTED_CACHE_KEYS &amp; entry.keys()):
+            diags.append(
+                CapabilityDiagnostic(
+                    level=DiagnosticLevel.WARNING,
+                    feature=f&#34;cache:{key}&#34;,
+                    message=f&#34;{owner}: &#39;cache: {key}:&#39; is not supported locally and will be ignored.&#34;,
+                )
+            )</code></pre>
+</details>
+<div class="desc"><p>Append WARNING diagnostics for unsupported <code>cache:</code> sub-keys.</p>
+<p><em>owner</em> is a human-readable prefix such as <code>"Top-level"</code> or
+<code>"Job 'build'"</code>.
+The cache block itself is supported (executed
+locally); only the sub-keys in :data:<code>_UNSUPPORTED_CACHE_KEYS</code> are
+ignored.</p></div>
+</dd>
 <dt id="bitrab.config.capabilities.check_capabilities"><code class="name flex">
 <span>def <span class="ident">check_capabilities</span></span>(<span>raw_config: dict[str, Any]) ‑> list[<a title="bitrab.config.capabilities.CapabilityDiagnostic" href="#bitrab.config.capabilities.CapabilityDiagnostic">CapabilityDiagnostic</a>]</span>
 </code></dt>
@@ -123,11 +159,13 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
             )
         )
 
-    # Top-level image/services — warn (ignored)
+    # Top-level image/services — image: is INFO (bitrab is intentionally
+    # container-free), services: is WARNING (a missing DB/Redis can silently
+    # change job behaviour).
     if &#34;image&#34; in raw_config:
         diags.append(
             CapabilityDiagnostic(
-                level=DiagnosticLevel.WARNING,
+                level=DiagnosticLevel.INFO,
                 feature=&#34;image&#34;,
                 message=&#34;Top-level &#39;image:&#39; is defined but will be ignored (no container execution).&#34;,
             )
@@ -141,21 +179,19 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
             )
         )
 
-    # workflow: rules — not emulated
-    if &#34;workflow&#34; in raw_config:
-        diags.append(
-            CapabilityDiagnostic(
-                level=DiagnosticLevel.WARNING,
-                feature=&#34;workflow&#34;,
-                message=&#34;&#39;workflow:&#39; is defined but has no effect locally (no pipeline source context).&#34;,
-            )
-        )
+    # Top-level cache: is executed locally — warn only on unsupported sub-keys
+    # (untracked, unprotect, fallback_keys).
+    if &#34;cache&#34; in raw_config:
+        check_cache_block(&#34;Top-level&#34;, raw_config[&#34;cache&#34;], diags)
+    default_block = raw_config.get(&#34;default&#34;)
+    if isinstance(default_block, dict) and &#34;cache&#34; in default_block:
+        check_cache_block(&#34;default&#34;, default_block[&#34;cache&#34;], diags)
 
     # ------------------------------------------------------------------
     # 2. Per-job checks
     # ------------------------------------------------------------------
 
-    for job_name, job_data in _iter_jobs(raw_config):
+    for job_name, job_data in iter_jobs(raw_config):
         # trigger: — cannot run child/multi-project pipelines locally
         if &#34;trigger&#34; in job_data:
             diags.append(
@@ -165,6 +201,17 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
                     message=f&#34;Job &#39;{job_name}&#39;: &#39;trigger:&#39; jobs cannot be executed locally.&#34;,
                 )
             )
+
+        # only/except: ref filters work; the other forms cannot be evaluated
+        for keyword in (&#34;only&#34;, &#34;except&#34;):
+            for problem in parse_ref_filter(job_data.get(keyword), keyword)[1]:
+                diags.append(
+                    CapabilityDiagnostic(
+                        level=DiagnosticLevel.ERROR,
+                        feature=keyword,
+                        message=f&#34;Job &#39;{job_name}&#39;: &#39;{problem}&#39; is not supported locally; bitrab refuses to run this job.&#34;,
+                    )
+                )
 
         # inputs: at job level
         if &#34;inputs&#34; in job_data:
@@ -176,11 +223,13 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
                 )
             )
 
-        # image / services — warn (ignored)
+        # image / services — image: is INFO (intentional), services: is
+        # WARNING because a missing service changes runtime behaviour in
+        # non-obvious ways.
         if &#34;image&#34; in job_data:
             diags.append(
                 CapabilityDiagnostic(
-                    level=DiagnosticLevel.WARNING,
+                    level=DiagnosticLevel.INFO,
                     feature=&#34;image&#34;,
                     message=f&#34;Job &#39;{job_name}&#39;: &#39;image:&#39; will be ignored (no container execution).&#34;,
                 )
@@ -193,18 +242,9 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
                     message=f&#34;Job &#39;{job_name}&#39;: &#39;services:&#39; will be ignored (no container execution).&#34;,
                 )
             )
-
-        # resource_group — no mutual exclusion enforced locally
-        if &#34;resource_group&#34; in job_data:
-            diags.append(
-                CapabilityDiagnostic(
-                    level=DiagnosticLevel.WARNING,
-                    feature=&#34;resource_group&#34;,
-                    message=(
-                        f&#34;Job &#39;{job_name}&#39;: &#39;resource_group:&#39; is defined but mutual exclusion is not enforced locally.&#34;
-                    ),
-                )
-            )
+        # cache: is executed locally — warn only on unsupported sub-keys.
+        if &#34;cache&#34; in job_data:
+            check_cache_block(f&#34;Job &#39;{job_name}&#39;&#34;, job_data[&#34;cache&#34;], diags)
 
         # environment — no deployment tracking locally
         if &#34;environment&#34; in job_data:
@@ -257,16 +297,40 @@ warnings = [d for d in diagnostics if d.level == DiagnosticLevel.WARNING]
     return diags</code></pre>
 </details>
 <div class="desc"><p>Inspect <em>raw_config</em> and return a list of capability diagnostics.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>raw_config</code></strong></dt>
 <dd>The raw configuration dictionary produced by
 <code>ConfigurationLoader.load_config()</code>.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>A list of :class:<code><a title="bitrab.config.capabilities.CapabilityDiagnostic" href="#bitrab.config.capabilities.CapabilityDiagnostic">CapabilityDiagnostic</a></code> objects.
+<p>Returns
+-----=
+A list of :class:<code><a title="bitrab.config.capabilities.CapabilityDiagnostic" href="#bitrab.config.capabilities.CapabilityDiagnostic">CapabilityDiagnostic</a></code> objects.
 An empty list means
 the config uses only features that bitrab supports.</p></div>
+</dd>
+<dt id="bitrab.config.capabilities.iter_jobs"><code class="name flex">
+<span>def <span class="ident">iter_jobs</span></span>(<span>raw_config: dict[str, Any]) ‑> Iterator[tuple[str, dict[str, typing.Any]]]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def iter_jobs(raw_config: dict[str, Any]) -&gt; Iterator[tuple[str, dict[str, Any]]]:
+    &#34;&#34;&#34;Yield (name, job_dict) for every job definition in *raw_config*.
+
+    Hidden templates (keys starting with ``.&#39;``) are skipped — they are not
+    real jobs and are only used as ``extends:`` base templates.
+    &#34;&#34;&#34;
+    for name, value in raw_config.items():
+        if name not in _TOP_LEVEL_NON_JOBS and not name.startswith(&#34;.&#34;) and isinstance(value, dict):
+            yield name, value</code></pre>
+</details>
+<div class="desc"><p>Yield (name, job_dict) for every job definition in <em>raw_config</em>.</p>
+<p>Hidden templates (keys starting with <code>.'</code>) are skipped — they are not
+real jobs and are only used as <code>extends:</code> base templates.</p></div>
 </dd>
 </dl>
 </section>
@@ -289,7 +353,12 @@ class CapabilityDiagnostic:
     message: str
 
     def __str__(self) -&gt; str:
-        icon = &#34;❌&#34; if self.level == DiagnosticLevel.ERROR else &#34;⚠️ &#34;
+        if self.level == DiagnosticLevel.ERROR:
+            icon = &#34;❌&#34;
+        elif self.level == DiagnosticLevel.WARNING:
+            icon = &#34;⚠️ &#34;
+        else:
+            icon = &#34;ℹ️ &#34;
         return f&#34;{icon} [{self.feature}] {self.message}&#34;</code></pre>
 </details>
 <div class="desc"><p>CapabilityDiagnostic(level: 'DiagnosticLevel', feature: 'str', message: 'str')</p></div>
@@ -326,14 +395,17 @@ class CapabilityDiagnostic:
     # validate / run both call the loader, so ERROR-level issues surface before
     # any job runs regardless of which command the user invoked.
     #
-    # WARNING: the feature is ignored locally but its absence is either cosmetic
-    # (image:, services:) or only affects GitLab-side behaviour (pages deployment,
-    # resource_group, environment tracking).  These are reported as informational
-    # notes by `bitrab validate` — they do NOT fail validation.  This is
-    # intentional: we want a single .gitlab-ci.yml that works both locally and
-    # in GitLab without requiring two separate files.
+    # WARNING: the feature is ignored locally and its absence may surprise the
+    # user — e.g. services: not started, resource_group not enforced,
+    # cache: untracked: ignored.  Reported as informational notes;
+    # validation still passes.
+    #
+    # INFO: the feature is ignored locally but the divergence is well-known and
+    # almost always intentional (image: — bitrab is by design container-free).
+    # Reported quietly so the noise floor of `bitrab validate` stays low.
     ERROR = &#34;error&#34;
-    WARNING = &#34;warning&#34;</code></pre>
+    WARNING = &#34;warning&#34;
+    INFO = &#34;info&#34;</code></pre>
 </details>
 <div class="desc"><p>str(object='') -&gt; str
 str(bytes_or_buffer[, encoding[, errors]]) -&gt; str</p>
@@ -352,6 +424,10 @@ errors defaults to 'strict'.</p></div>
 <h3>Class variables</h3>
 <dl>
 <dt id="bitrab.config.capabilities.DiagnosticLevel.ERROR"><code class="name">var <span class="ident">ERROR</span></code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.config.capabilities.DiagnosticLevel.INFO"><code class="name">var <span class="ident">INFO</span></code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -376,7 +452,9 @@ errors defaults to 'strict'.</p></div>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.config.capabilities.check_cache_block" href="#bitrab.config.capabilities.check_cache_block">check_cache_block</a></code></li>
 <li><code><a title="bitrab.config.capabilities.check_capabilities" href="#bitrab.config.capabilities.check_capabilities">check_capabilities</a></code></li>
+<li><code><a title="bitrab.config.capabilities.iter_jobs" href="#bitrab.config.capabilities.iter_jobs">iter_jobs</a></code></li>
 </ul>
 </li>
 <li><h3><a href="#header-classes">Classes</a></h3>
@@ -393,6 +471,7 @@ errors defaults to 'strict'.</p></div>
 <h4><code><a title="bitrab.config.capabilities.DiagnosticLevel" href="#bitrab.config.capabilities.DiagnosticLevel">DiagnosticLevel</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.config.capabilities.DiagnosticLevel.ERROR" href="#bitrab.config.capabilities.DiagnosticLevel.ERROR">ERROR</a></code></li>
+<li><code><a title="bitrab.config.capabilities.DiagnosticLevel.INFO" href="#bitrab.config.capabilities.DiagnosticLevel.INFO">INFO</a></code></li>
 <li><code><a title="bitrab.config.capabilities.DiagnosticLevel.WARNING" href="#bitrab.config.capabilities.DiagnosticLevel.WARNING">WARNING</a></code></li>
 </ul>
 </li>

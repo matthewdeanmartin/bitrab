@@ -23,7 +23,8 @@ compile:
     - make build
 ```
 
-Each job executes `before_script`, then `script`, then `after_script`.[^plan][^job]
+Each job executes `before_script`, then `script`, then `after_script`. The first two share one shell, so exported
+variables and `cd` carry over. `after_script` gets a shell of its own and cannot change the job's result.[^plan][^job]
 
 ## `needs:` and DAG execution
 
@@ -44,7 +45,9 @@ test_combined:
   script: make test-combined
 ```
 
-That means `test_combined` waits on the listed jobs, not the entire prior stage.[^stage]
+That means `test_combined` waits on the listed jobs, not the entire prior stage, and starts as soon as they are done.
+`needs: []` means "wait for nothing". A job also receives artifacts only from the jobs it needs, and is skipped if one of
+them failed or did not run.[^stage]
 
 ## Variables
 
@@ -67,6 +70,7 @@ Bitrab supports a practical local subset of `rules:`:
 
 - `if`
 - `exists`
+- `changes`
 - `when`
 - `allow_failure`
 - `variables`
@@ -85,13 +89,13 @@ share deployment targets or other scarce resources.
 Bitrab applies `when:` during scheduling:
 
 - `on_success` runs when prior required work succeeded
-- `on_failure` runs after a prior failure
+- `on_failure` runs after a prior failure that was not allowed
 - `always` always runs
 - `manual` is not auto-run by normal local scheduling
 - `never` is skipped
 
-`allow_failure` keeps a failing job from hard-failing the pipeline, though it still affects `on_failure`
-logic.[^stage][^plan]
+`allow_failure` turns a job's failure into a warning. The pipeline carries on as if the job had
+succeeded.[^stage][^plan]
 
 ## Retry
 
@@ -121,7 +125,8 @@ test:
 ```
 
 Artifacts are copied into `.bitrab/artifacts/<job_name>/`, then copied back into the workspace for downstream jobs that
-request them, or for all prior artifact-producing jobs when `dependencies` is omitted.[^artifacts]
+request them. Without `dependencies`, a job gets the artifacts of the jobs it `needs`, or of all earlier stages if it has
+no `needs`. Artifacts from a job's previous run are deleted when it runs again.[^artifacts]
 
 ## `parallel:` and matrix expansion
 

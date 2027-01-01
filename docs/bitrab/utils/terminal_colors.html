@@ -71,14 +71,14 @@ el.replaceWith(d);
     GREEN_BG = &#34;\033[42m&#34;
 
     @classmethod
-    def disable(cls):
+    def disable(cls) -&gt; None:
         &#34;&#34;&#34;Disable all color output.&#34;&#34;&#34;
         for attr in dir(cls):
             if isinstance(getattr(cls, attr), str) and getattr(cls, attr).startswith(&#34;\033&#34;):
                 setattr(cls, attr, &#34;&#34;)
 
     @classmethod
-    def enable(cls):
+    def enable(cls) -&gt; None:
         &#34;&#34;&#34;Enable all color output.&#34;&#34;&#34;
         cls.HEADER = &#34;\033[95m&#34;
         cls.OKBLUE = &#34;\033[94m&#34;
@@ -144,13 +144,13 @@ el.replaceWith(d);
 <h3>Static methods</h3>
 <dl>
 <dt id="bitrab.utils.terminal_colors.Colors.disable"><code class="name flex">
-<span>def <span class="ident">disable</span></span>(<span>)</span>
+<span>def <span class="ident">disable</span></span>(<span>) ‑> None</span>
 </code></dt>
 <dd>
 <div class="desc"><p>Disable all color output.</p></div>
 </dd>
 <dt id="bitrab.utils.terminal_colors.Colors.enable"><code class="name flex">
-<span>def <span class="ident">enable</span></span>(<span>)</span>
+<span>def <span class="ident">enable</span></span>(<span>) ‑> None</span>
 </code></dt>
 <dd>
 <div class="desc"><p>Enable all color output.</p></div>

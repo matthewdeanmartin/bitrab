@@ -1,4 +1,5 @@
 # Changelog
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -10,11 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configurations GitLab would reject now fail instead of being skipped: jobs in an undefined stage and `rules: if` expressions that do not parse.
 - References between variables (`$NAME`, `${NAME}`) are expanded before the job starts, as GitLab does. Use `$$` for a literal dollar sign.
 - `include: local` paths are resolved from the project root first, with or without a leading slash, and only then relative to the including file.
+- In `needs:` pipelines, each job starts as soon as its own dependencies are done instead of waiting for a whole batch, and `needs: []` starts immediately.
+- A job with `needs:` receives artifacts and dotenv variables only from the jobs it needs, honouring `artifacts: false`.
+- Background processes are stopped when the script that started them ends, as on a GitLab runner. Previously they kept the run waiting.
+- In CI mode, each job log is printed as soon as that job ends rather than at the end of the stage.
 
 ### Added
 - `only:` and `except:` ref filters. Jobs that use other forms, such as `only: variables`, are refused instead of run unfiltered.
 - Full `rules: if` syntax: single quotes, `null`, comparing two variables, parentheses, regex flags, escaped slashes, and patterns held in variables. Rules can see job-level and `.env` variables, and `CI_DEFAULT_BRANCH` is set.
 - Top-level `before_script` and `after_script`, the `.pre` and `.post` stages, nested script lists, number, boolean and `{value:, description:}` variables, and the `include: "https://..."` shorthand.
+- An explicit `--parallel N` overrides `serial = true` in `pyproject.toml`, so a project can run serially on developer machines and in parallel in CI.
+- `CI_JOB_STATUS` is set for `after_script`.
+- `dag_scheduler = "batch"` under `[tool.bitrab]` restores the previous scheduler for pipelines that rely on an order they do not declare.
 
 ### Removed
 - The `bitrab lint` command, which was never implemented, and the unused dependencies argcomplete, colorlog, importlib_resources, packaging, toml and tomlkit.
@@ -31,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `before_script` and `script` run in one shell, so exports, `cd` and activated virtualenvs carry over. An empty `before_script: []` now overrides the default.
 - `CI_PROJECT_DIR` is an absolute path and points at the worktree when one is used, `CI_PROJECT_NAME` is set, and `.bitrab/.bitrab-ci.yml` runs its jobs in the project root.
 - `workflow:` is no longer run as if it were a job.
+- With the thread backend, memory use doubled with every finished job; pipelines of about 30 jobs could run out of memory.
+- `timeout:` stops the job together with everything it started. Previously child processes kept running and the run waited for them.
+- `after_script` runs after a timeout and can no longer turn a passed job into a failed one.
+- Job output appears line by line as it is produced, and output that is not valid UTF-8 no longer breaks the job on Windows.
+- Failed and interrupted runs print a summary and are kept in `bitrab logs`.
+- CI mode no longer loses or repeats job logs in `needs:` pipelines.
+- "Cancel job" in the TUI stops only that job. It could previously kill bitrab itself or fail every running job.
+- SIGTERM stops running jobs before bitrab exits.
+- On Linux and macOS, `bitrab run` in a terminal hung at "Initializing pipeline…" with the default process backend. Internal errors in the TUI now end the run with a message.
 
 ## [0.5.0] - 2026-07-07
 ### Added
@@ -118,6 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry mechanism
 - Unit test friendly stdout
 
+[Unreleased]: https://github.com/matthewdeanmartin/bitrab/compare/v0.4.0...HEAD
 [0.4.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.1.0...v0.2.0

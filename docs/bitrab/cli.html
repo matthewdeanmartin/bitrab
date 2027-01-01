@@ -47,6 +47,55 @@ A tool for running GitLab CI pipelines locally.</p>
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.cli.add_input_arguments"><code class="name flex">
+<span>def <span class="ident">add_input_arguments</span></span>(<span>parser: argparse.ArgumentParser) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def add_input_arguments(parser: argparse.ArgumentParser) -&gt; None:
+    &#34;&#34;&#34;Add root pipeline input options to a subcommand parser.&#34;&#34;&#34;
+    parser.add_argument(
+        &#34;--input&#34;,
+        dest=&#34;inputs&#34;,
+        action=&#34;append&#34;,
+        metavar=&#34;KEY=VALUE&#34;,
+        help=&#34;Set a root pipeline input declared with spec:inputs. May be repeated.&#34;,
+    )
+    parser.add_argument(
+        &#34;--prompt-inputs&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Prompt interactively for missing required root pipeline inputs.&#34;,
+    )</code></pre>
+</details>
+<div class="desc"><p>Add root pipeline input options to a subcommand parser.</p></div>
+</dd>
+<dt id="bitrab.cli.add_worktree_arguments"><code class="name flex">
+<span>def <span class="ident">add_worktree_arguments</span></span>(<span>parser: argparse.ArgumentParser) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def add_worktree_arguments(parser: argparse.ArgumentParser) -&gt; None:
+    &#34;&#34;&#34;Add the worktree isolation switches to a subcommand parser.&#34;&#34;&#34;
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        &#34;--worktrees&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Run each parallel job in its own git worktree of HEAD. Uncommitted changes are not visible there.&#34;,
+    )
+    group.add_argument(
+        &#34;--no-worktrees&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Share the project directory between parallel jobs (default; overrides pyproject.toml).&#34;,
+    )</code></pre>
+</details>
+<div class="desc"><p>Add the worktree isolation switches to a subcommand parser.</p></div>
+</dd>
 <dt id="bitrab.cli.cmd_clean"><code class="name flex">
 <span>def <span class="ident">cmd_clean</span></span>(<span>args: argparse.Namespace) ‑> None</span>
 </code></dt>
@@ -57,9 +106,16 @@ A tool for running GitLab CI pipelines locally.</p>
 </summary>
 <pre><code class="python">def cmd_clean(args: argparse.Namespace) -&gt; None:
     &#34;&#34;&#34;Clean up artifacts and temporary files in .bitrab/.&#34;&#34;&#34;
-    from bitrab.folder import clean_artifacts, clean_job_dirs, clean_worktrees, scan_folder
+    from bitrab.folder import (
+        clean_artifacts,
+        clean_cache,
+        clean_fingerprints,
+        clean_job_dirs,
+        clean_worktrees,
+        scan_folder,
+    )
 
-    project_dir = Path(args.config).parent if getattr(args, &#34;config&#34;, None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, &#34;config&#34;, None)))
     dry_run = getattr(args, &#34;dry_run&#34;, False)
     what = getattr(args, &#34;what&#34;, &#34;all&#34;)
 
@@ -76,6 +132,10 @@ A tool for running GitLab CI pipelines locally.</p>
             safe_print(f&#34;   job dirs   {summary.job_dirs_human}&#34;)
         if what in (&#34;all&#34;, &#34;worktrees&#34;):
             safe_print(&#34;   worktrees  (git worktree prune + .bitrab/worktrees/)&#34;)
+        if what in (&#34;all&#34;, &#34;cache&#34;):
+            safe_print(f&#34;   cache      {summary.cache_human}&#34;)
+        if what in (&#34;all&#34;, &#34;fingerprints&#34;):
+            safe_print(f&#34;   fingerprints {summary.fingerprints_human}&#34;)
         if what == &#34;all&#34;:
             safe_print(f&#34;   logs       {summary.logs_human}  ({summary.run_count} run(s))&#34;)
         safe_print(f&#34;   total      {summary.total_human}&#34;)
@@ -88,14 +148,18 @@ A tool for running GitLab CI pipelines locally.</p>
         freed += clean_job_dirs(project_dir)
     if what in (&#34;all&#34;, &#34;worktrees&#34;):
         freed += clean_worktrees(project_dir)
+    if what in (&#34;all&#34;, &#34;cache&#34;):
+        freed += clean_cache(project_dir)
+    if what in (&#34;all&#34;, &#34;fingerprints&#34;):
+        freed += clean_fingerprints(project_dir)
     if what == &#34;all&#34;:
         from bitrab.folder import clean_logs
 
         freed += clean_logs(project_dir)
 
-    from bitrab.folder import _human_size  # pylint: disable=import-outside-toplevel
+    from bitrab.folder import human_size  # pylint: disable=import-outside-toplevel
 
-    safe_print(f&#34;🧹 Cleaned {_human_size(freed)} from .bitrab/&#34;)</code></pre>
+    safe_print(f&#34;🧹 Cleaned {human_size(freed)} from .bitrab/&#34;)</code></pre>
 </details>
 <div class="desc"><p>Clean up artifacts and temporary files in .bitrab/.</p></div>
 </dd>
@@ -117,10 +181,21 @@ A tool for running GitLab CI pipelines locally.</p>
     safe_print(f&#34;   Working directory: {Path.cwd()}&#34;)
 
     if config_path.exists():
-        _, pipeline_config = load_and_process_config(config_path)
+        loader = _get_configuration_loader()()
+        processor = _get_pipeline_processor()()
+        raw_config = loader.load_config_with_inputs(
+            config_path,
+            input_values=parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+            prompt_missing_inputs=input_prompt_enabled(args),
+        )
+        pipeline_config = processor.process_config(raw_config)
+        resolved_inputs = getattr(loader, &#34;last_resolved_root_inputs&#34;, {})
         safe_print(f&#34;   Jobs found: {len(pipeline_config.jobs)}&#34;)
         safe_print(f&#34;   Stages: {pipeline_config.stages}&#34;)
-        safe_print(f&#34;   Global variables: {len(pipeline_config.variables)}&#34;)</code></pre>
+        safe_print(f&#34;   Global variables: {len(pipeline_config.variables)}&#34;)
+        if resolved_inputs:
+            input_names = &#34;, &#34;.join(sorted(resolved_inputs))
+            safe_print(f&#34;   Root inputs: {len(resolved_inputs)} ({input_names})&#34;)</code></pre>
 </details>
 <div class="desc"><p>Debug pipeline configuration and execution environment.</p></div>
 </dd>
@@ -136,7 +211,7 @@ A tool for running GitLab CI pipelines locally.</p>
     &#34;&#34;&#34;Show .bitrab/ folder status or clean it.&#34;&#34;&#34;
     from bitrab.folder import scan_folder
 
-    project_dir = Path(args.config).parent if getattr(args, &#34;config&#34;, None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, &#34;config&#34;, None)))
     subcommand = getattr(args, &#34;folder_cmd&#34;, &#34;status&#34;)
 
     if subcommand == &#34;status&#34;:
@@ -171,7 +246,11 @@ A tool for running GitLab CI pipelines locally.</p>
         safe_print(f&#34;❌ Configuration file not found: {config_path}&#34;, file=sys.stderr)
         sys.exit(1)
 
-    _, pipeline_config = load_and_process_config(config_path)
+    _, pipeline_config = load_and_process_config(
+        config_path,
+        input_values=parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+        prompt_missing_inputs=input_prompt_enabled(args),
+    )
 
     fmt = getattr(args, &#34;format&#34;, &#34;text&#34;) or &#34;text&#34;
     output = render_pipeline_graph(pipeline_config, fmt=fmt)
@@ -179,23 +258,30 @@ A tool for running GitLab CI pipelines locally.</p>
 </details>
 <div class="desc"><p>Generate a visual dependency graph of the pipeline.</p></div>
 </dd>
-<dt id="bitrab.cli.cmd_lint"><code class="name flex">
-<span>def <span class="ident">cmd_lint</span></span>(<span>_args: argparse.Namespace) ‑> None</span>
+<dt id="bitrab.cli.cmd_install_hook"><code class="name flex">
+<span>def <span class="ident">cmd_install_hook</span></span>(<span>args: argparse.Namespace) ‑> None</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def cmd_lint(_args: argparse.Namespace) -&gt; None:
-    &#34;&#34;&#34;Lint the pipeline configuration using GitLab&#39;s API.&#34;&#34;&#34;
-    safe_print(&#34;🔍 GitLab CI Lint&#34;)
-    safe_print(&#34;⚠️  Server-side linting not yet implemented&#34;)
-    safe_print(&#34;   This would validate your .gitlab-ci.yml against GitLab&#39;s official linter&#34;)
-    safe_print(&#34;   For now, use &#39;bitrab validate&#39; for basic local validation&#34;)
-    sys.exit(1)</code></pre>
+<pre><code class="python">def cmd_install_hook(args: argparse.Namespace) -&gt; None:
+    &#34;&#34;&#34;Install or remove bitrab&#39;s managed pre-push hook block.&#34;&#34;&#34;
+    from bitrab.hooks import install_pre_push_hook, uninstall_pre_push_hook
+
+    result = uninstall_pre_push_hook(Path.cwd()) if args.uninstall else install_pre_push_hook(Path.cwd())
+    messages = {
+        &#34;installed&#34;: &#34;✅ Installed bitrab pre-push hook&#34;,
+        &#34;chained&#34;: &#34;✅ Added bitrab to the existing pre-push shell hook&#34;,
+        &#34;unchanged&#34;: &#34;✅ Bitrab pre-push hook is already installed&#34;,
+        &#34;removed&#34;: &#34;✅ Removed bitrab pre-push hook&#34;,
+        &#34;unchained&#34;: &#34;✅ Removed bitrab block and preserved the existing hook&#34;,
+        &#34;absent&#34;: &#34;ℹ️  No bitrab pre-push hook is installed&#34;,
+    }
+    safe_print(f&#34;{messages[result.action]}: {result.path}&#34;)</code></pre>
 </details>
-<div class="desc"><p>Lint the pipeline configuration using GitLab's API.</p></div>
+<div class="desc"><p>Install or remove bitrab's managed pre-push hook block.</p></div>
 </dd>
 <dt id="bitrab.cli.cmd_list"><code class="name flex">
 <span>def <span class="ident">cmd_list</span></span>(<span>args: argparse.Namespace) ‑> None</span>
@@ -213,7 +299,11 @@ A tool for running GitLab CI pipelines locally.</p>
         safe_print(f&#34;❌ Configuration file not found: {config_path}&#34;, file=sys.stderr)
         sys.exit(1)
 
-    raw_config, pipeline_config = load_and_process_config(config_path)
+    raw_config, pipeline_config = load_and_process_config(
+        config_path,
+        input_values=parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+        prompt_missing_inputs=input_prompt_enabled(args),
+    )
 
     safe_print(&#34;📋 Pipeline Jobs:&#34;)
     safe_print(f&#34;   Stages: {&#39;, &#39;.join(pipeline_config.stages)}&#34;)
@@ -239,14 +329,8 @@ A tool for running GitLab CI pipelines locally.</p>
                 for entry in matrix_entries:
                     if not isinstance(entry, dict):
                         continue
-                    counts = []
-                    for val in entry.values():
-                        counts.append(len(val) if isinstance(val, list) else 1)
-                    if counts:
-                        combo_count = 1
-                        for c in counts:
-                            combo_count *= c
-                        total += combo_count
+                    if entry:
+                        total += math.prod(len(val) if isinstance(val, list) else 1 for val in entry.values())
             parallel_info[job_name] = f&#34;matrix: {total} combinations&#34;
 
     # Group expanded jobs back to their logical originals for display
@@ -269,9 +353,9 @@ A tool for running GitLab CI pipelines locally.</p>
             seen_originals.add(orig)
 
             # Create a display-only proxy with the original name
-            import copy as _copy
+            import copy as copy_mod
 
-            display_job = _copy.copy(job)
+            display_job = copy_mod.copy(job)
             display_job.name = orig
         else:
             display_job = job
@@ -312,7 +396,7 @@ A tool for running GitLab CI pipelines locally.</p>
     &#34;&#34;&#34;List, show, or prune persisted pipeline run logs.&#34;&#34;&#34;
     from bitrab.folder import list_runs, prune_runs
 
-    project_dir = Path(args.config).parent if getattr(args, &#34;config&#34;, None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, &#34;config&#34;, None)))
     subcommand = getattr(args, &#34;logs_cmd&#34;, &#34;list&#34;)
 
     if subcommand == &#34;list&#34;:
@@ -365,10 +449,10 @@ A tool for running GitLab CI pipelines locally.</p>
                 safe_print(&#34;  Nothing to remove.&#34;)
         else:
             # Delete all logs
-            from bitrab.folder import _human_size, clean_logs  # pylint: disable=import-outside-toplevel
+            from bitrab.folder import clean_logs, human_size  # pylint: disable=import-outside-toplevel
 
             freed = clean_logs(project_dir)
-            safe_print(f&#34;🗑️  Removed all run logs ({_human_size(freed)} freed).&#34;)</code></pre>
+            safe_print(f&#34;🗑️  Removed all run logs ({human_size(freed)} freed).&#34;)</code></pre>
 </details>
 <div class="desc"><p>List, show, or prune persisted pipeline run logs.</p></div>
 </dd>
@@ -391,10 +475,10 @@ A tool for running GitLab CI pipelines locally.</p>
         sys.exit(1)
 
     try:
-        runner = _get_local_gitlab_runner()(base_path=config_path.parent)
+        runner = _get_local_gitlab_runner()(base_path=project_root_for(config_path))
 
-        job_filter: list[str] | None = args.jobs if args.jobs else None
-        stage_filter: list[str] | None = args.stage if args.stage else None
+        job_filter: list[str] | None = args.jobs or None
+        stage_filter: list[str] | None = args.stage or None
 
         use_tui = should_use_tui(args)
         ci_mode = is_ci_mode() and not use_tui
@@ -403,16 +487,19 @@ A tool for running GitLab CI pipelines locally.</p>
             safe_print(&#34;🔎 Dry-run mode enabled — jobs will only report what would run and will succeed.&#34;)
 
         # --serial forces one-job-at-a-time + no worktrees (for autofixers).
-        # --no-worktrees disables worktrees without forcing serial execution.
-        serial = getattr(args, &#34;serial&#34;, False) or None
-        no_worktrees = getattr(args, &#34;no_worktrees&#34;, False)
-        use_worktrees = False if no_worktrees else None
+        # --worktrees / --no-worktrees override pyproject.toml without forcing serial execution.
+        serial = serial_choice(args)
+        use_worktrees = worktree_choice(args)
 
         yes = getattr(args, &#34;yes&#34;, False)
-        if not ci_mode and not serial and not no_worktrees and not yes:
+        if not ci_mode and not serial and not yes:
             from bitrab.git_worktree import is_repo_dirty
+            from bitrab.mutation import load_worktree_config
 
-            if is_repo_dirty(config_path.parent):
+            worktrees_active = use_worktrees
+            if worktrees_active is None:
+                worktrees_active = load_worktree_config(project_root_for(config_path)).enabled
+            if worktrees_active and is_repo_dirty(project_root_for(config_path)):
                 safe_print(
                     &#34;⚠️  Your working tree has uncommitted changes.  Worktrees check out HEAD,\n   so those changes will NOT be visible to jobs running in parallel.\n&#34;,
                     file=sys.stderr,
@@ -433,35 +520,41 @@ A tool for running GitLab CI pipelines locally.</p>
                     elif answer == &#34;s&#34;:
                         serial = True
 
-        runner.run_pipeline(
-            config_path=config_path,
-            maximum_degree_of_parallelism=args.parallel,
-            dry_run=args.dry_run,
-            use_tui=use_tui,
-            ci_mode=ci_mode,
-            job_filter=job_filter,
-            stage_filter=stage_filter,
-            parallel_backend=getattr(args, &#34;parallel_backend&#34;, None),
-            serial=serial,
-            use_worktrees=use_worktrees,
-            exit_on_completion=getattr(args, &#34;exit_on_completion&#34;, False),
-        )
+        with stop_on_terminate():
+            completed = runner.run_pipeline(
+                config_path=config_path,
+                maximum_degree_of_parallelism=args.parallel,
+                dry_run=args.dry_run,
+                use_tui=use_tui,
+                ci_mode=ci_mode,
+                job_filter=job_filter,
+                stage_filter=stage_filter,
+                parallel_backend=getattr(args, &#34;parallel_backend&#34;, None),
+                serial=serial,
+                use_worktrees=use_worktrees,
+                exit_on_completion=getattr(args, &#34;exit_on_completion&#34;, False),
+                input_values=parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+                prompt_missing_inputs=input_prompt_enabled(args),
+                no_cache=getattr(args, &#34;no_cache&#34;, False),
+                incremental=getattr(args, &#34;incremental&#34;, False),
+                refresh=getattr(args, &#34;refresh&#34;, False),
+                offline=getattr(args, &#34;offline&#34;, False),
+                changed=getattr(args, &#34;changed&#34;, False),
+                changes_base=getattr(args, &#34;changes_base&#34;, None),
+                no_include_cache=getattr(args, &#34;no_include_cache&#34;, False),
+            )
+        if completed is False:
+            sys.exit(3)
 
     except (BitrabError, GitlabRunnerError) as e:
         safe_print(f&#34;❌ Execution error: {e}&#34;, file=sys.stderr)
-        if DEBUG:
-            sys.exit(1)
-        else:
-            raise
+        raise
     except KeyboardInterrupt:
         safe_print(&#34;\n🛑 Pipeline execution interrupted by user&#34;, file=sys.stderr)
         sys.exit(130)
     except Exception as e:
         safe_print(f&#34;❌ Unexpected error: {e}&#34;, file=sys.stderr)
-        if DEBUG:
-            sys.exit(1)
-        else:
-            raise</code></pre>
+        raise</code></pre>
 </details>
 <div class="desc"><p>Execute the pipeline or specific jobs.</p></div>
 </dd>
@@ -475,7 +568,10 @@ A tool for running GitLab CI pipelines locally.</p>
 </summary>
 <pre><code class="python">def cmd_validate(args: argparse.Namespace) -&gt; None:
     &#34;&#34;&#34;Validate the pipeline configuration.&#34;&#34;&#34;
+    import io
     import json
+
+    from ruamel.yaml import YAML
 
     config_path = resolve_config_path(args.config)
 
@@ -489,10 +585,23 @@ A tool for running GitLab CI pipelines locally.</p>
         sys.exit(1)
 
     try:
-        # 1. Official Schema Validation
+        # 1. Bitrab config compilation. This handles local includes, spec:inputs
+        # headers, and input interpolation before GitLab schema validation sees
+        # the executable pipeline document.
+        raw_config, pipeline_config = load_and_process_config(
+            config_path,
+            input_values=parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+            prompt_missing_inputs=input_prompt_enabled(args),
+            offline=getattr(args, &#34;offline&#34;, False),
+            no_include_cache=getattr(args, &#34;no_include_cache&#34;, False),
+        )
+
+        # 2. Official Schema Validation
         safe_print(f&#34;🔍 Validating {config_path} against GitLab CI schema...&#34;, file=human_out)
-        validator = _get_gitlab_ci_validator()()
-        yaml_content = config_path.read_text(encoding=&#34;utf-8&#34;)
+        validator = _get_gitlab_ci_validator()(offline=getattr(args, &#34;offline&#34;, False))
+        yaml_buffer = io.StringIO()
+        YAML().dump(raw_config, yaml_buffer)
+        yaml_content = yaml_buffer.getvalue()
         is_valid, schema_errors = validator.validate_ci_config(yaml_content)
 
         if not is_valid:
@@ -501,7 +610,7 @@ A tool for running GitLab CI pipelines locally.</p>
                 safe_print(f&#34;   • {error}&#34;, file=sys.stderr)
             sys.exit(1)
 
-        # 2. Capability validation — informational notes only.
+        # 3. Capability validation — informational notes only.
         #
         # ERROR-level diagnostics (include:component, inputs:, trigger:) are
         # enforced by the loader via GitlabRunnerError *before* this point, so
@@ -512,8 +621,6 @@ A tool for running GitLab CI pipelines locally.</p>
         # the user knows what will differ locally — but we do NOT fail validation
         # for them.  The whole point is to run one .gitlab-ci.yml both locally
         # and in GitLab without needing a second file.
-        raw_config, pipeline_config = load_and_process_config(config_path)
-
         cap_diags = _get_check_capabilities()(raw_config)
         if cap_diags:
             safe_print(
@@ -523,24 +630,20 @@ A tool for running GitLab CI pipelines locally.</p>
             for d in cap_diags:
                 safe_print(f&#34;   • {d}&#34;, file=human_out)
 
-        # 3. Structural/Semantic Validation
+        # 4. Structural/Semantic Validation
         errors = []
-        warnings = []
+        warnings: list[str] = []
 
         # Check for empty pipeline
         if not pipeline_config.jobs:
             errors.append(&#34;No jobs defined in pipeline&#34;)
 
-        # Check job stages exist
-        defined_stages = set(pipeline_config.stages)
-        for job in pipeline_config.jobs:
-            if job.stage not in defined_stages:
-                warnings.append(f&#34;Job &#39;{job.name}&#39; uses undefined stage &#39;{job.stage}&#39;&#34;)
-
-        # Check for jobs without scripts
-        for job in pipeline_config.jobs:
-            if not job.script and not job.before_script and not job.after_script:
-                warnings.append(f&#34;Job &#39;{job.name}&#39; has no scripts to execute&#34;)
+        # Check for jobs without scripts.  Undefined stages were already rejected by the processor.
+        warnings.extend(
+            f&#34;Job &#39;{job.name}&#39; has no scripts to execute&#34;
+            for job in pipeline_config.jobs
+            if not job.script and not job.before_script and not job.after_script
+        )
 
         # Report results
         if errors:
@@ -555,6 +658,8 @@ A tool for running GitLab CI pipelines locally.</p>
                 safe_print(f&#34;   • {warning}&#34;, file=human_out)
 
         safe_print(&#34;✅ Configuration is valid&#34;, file=human_out)
+        if pipeline_config.workflow_skipped:
+            safe_print(&#34;   ⏭️  workflow:rules would skip this pipeline&#34;, file=human_out)
         safe_print(
             f&#34;   📊 Found {len(pipeline_config.jobs)} jobs across {len(pipeline_config.stages)} stages&#34;,
             file=human_out,
@@ -589,6 +694,49 @@ A tool for running GitLab CI pipelines locally.</p>
 </details>
 <div class="desc"><p>Validate the pipeline configuration.</p></div>
 </dd>
+<dt id="bitrab.cli.cmd_vendor"><code class="name flex">
+<span>def <span class="ident">cmd_vendor</span></span>(<span>args: argparse.Namespace) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def cmd_vendor(args: argparse.Namespace) -&gt; None:
+    &#34;&#34;&#34;Snapshot or verify every remote include in the pipeline.&#34;&#34;&#34;
+    from bitrab.vendor import check_vendor, load_lock, vendor
+
+    config_path = resolve_config_path(args.config)
+    if not config_path.exists():
+        safe_print(f&#34;❌ Configuration file not found: {config_path}&#34;, file=sys.stderr)
+        sys.exit(1)
+
+    if args.check:
+        errors = check_vendor(config_path)
+        if errors:
+            safe_print(&#34;❌ Vendor snapshot check failed:&#34;, file=sys.stderr)
+            for error in errors:
+                safe_print(f&#34;   • {error}&#34;, file=sys.stderr)
+            sys.exit(1)
+        safe_print(&#34;✅ Vendor snapshot matches vendor.lock and covers every remote include&#34;)
+        return
+
+    previous = load_lock(project_root_for(config_path))
+    result = vendor(config_path)
+    current = {entry.url: entry for entry in result.entries}
+    for url in result.added:
+        safe_print(f&#34;➕ Vendored {url} ({current[url].sha256})&#34;)
+    for url in result.changed:
+        safe_print(
+            f&#34;⚠️  UPSTREAM INCLUDE CHANGED: {url}\n   {previous[url].sha256} -&gt; {current[url].sha256}&#34;,
+            file=sys.stderr,
+        )
+    safe_print(
+        f&#34;✅ Vendor snapshot refreshed: {len(result.entries)} include(s), {len(result.changed)} changed, {len(result.unchanged)} unchanged&#34;
+    )</code></pre>
+</details>
+<div class="desc"><p>Snapshot or verify every remote include in the pipeline.</p></div>
+</dd>
 <dt id="bitrab.cli.cmd_watch"><code class="name flex">
 <span>def <span class="ident">cmd_watch</span></span>(<span>args: argparse.Namespace) ‑> None</span>
 </code></dt>
@@ -611,14 +759,18 @@ A tool for running GitLab CI pipelines locally.</p>
         &#34;dry_run&#34;: args.dry_run,
         &#34;use_tui&#34;: False,  # TUI and watch mode are incompatible
         &#34;ci_mode&#34;: False,
-        &#34;job_filter&#34;: args.jobs if args.jobs else None,
-        &#34;stage_filter&#34;: args.stage if args.stage else None,
+        &#34;job_filter&#34;: args.jobs or None,
+        &#34;stage_filter&#34;: args.stage or None,
         &#34;parallel_backend&#34;: getattr(args, &#34;parallel_backend&#34;, None),
-        &#34;serial&#34;: True if getattr(args, &#34;serial&#34;, False) else None,
-        &#34;use_worktrees&#34;: False if getattr(args, &#34;no_worktrees&#34;, False) else None,
+        &#34;serial&#34;: serial_choice(args),
+        &#34;use_worktrees&#34;: worktree_choice(args),
+        &#34;input_values&#34;: parse_input_args(getattr(args, &#34;inputs&#34;, None)),
+        &#34;prompt_missing_inputs&#34;: input_prompt_enabled(args),
+        &#34;no_include_cache&#34;: getattr(args, &#34;no_include_cache&#34;, False),
     }
 
-    run_watch(config_path.resolve(), runner_kwargs)</code></pre>
+    with stop_on_terminate():
+        run_watch(config_path.resolve(), runner_kwargs)</code></pre>
 </details>
 <div class="desc"><p>Watch for CI config file changes and re-run the pipeline.</p></div>
 </dd>
@@ -679,13 +831,14 @@ Version: {__version__}
     run_parser = subparsers.add_parser(
         &#34;run&#34;, help=&#34;Execute the pipeline&#34;, description=&#34;Execute GitLab CI pipeline locally&#34;
     )
+    add_input_arguments(run_parser)
     run_parser.add_argument(&#34;--dry-run&#34;, action=&#34;store_true&#34;, help=&#34;Show what would be executed without running&#34;)
     run_parser.add_argument(
         &#34;--parallel&#34;,
         &#34;-j&#34;,
         type=int,
         metavar=&#34;N&#34;,
-        help=&#34;Number of parallel jobs per stage (default: number of CPU cores)&#34;,
+        help=&#34;Run up to N jobs at the same time (default: number of CPU cores). Overrides serial = true in pyproject.toml.&#34;,
     )
     run_parser.add_argument(
         &#34;--jobs&#34;, nargs=&#34;*&#34;, metavar=&#34;JOB&#34;, help=&#34;Run only specified jobs (if not specified, run all jobs)&#34;
@@ -712,11 +865,7 @@ Version: {__version__}
         action=&#34;store_true&#34;,
         help=&#34;Run jobs one at a time in the project root (disables worktrees). Use for formatters/autofixers that need to mutate the real tree.&#34;,
     )
-    run_parser.add_argument(
-        &#34;--no-worktrees&#34;,
-        action=&#34;store_true&#34;,
-        help=&#34;Disable per-job git worktree isolation. Parallel jobs will share the project root and may conflict on filesystem writes.&#34;,
-    )
+    add_worktree_arguments(run_parser)
     run_parser.add_argument(
         &#34;--exit-on-completion&#34;,
         action=&#34;store_true&#34;,
@@ -728,6 +877,41 @@ Version: {__version__}
         action=&#34;store_true&#34;,
         help=&#34;Skip interactive prompts (e.g. dirty-worktree warning) and continue with parallel execution.&#34;,
     )
+    run_parser.add_argument(
+        &#34;--no-cache&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Bypass cache: restore and save for this run (the stored cache is left untouched).&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--incremental&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Skip jobs whose fingerprint (scripts, variables, input files, dependencies) matches the last successful run. Opt-in memoization; cannot see outside-world changes.&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--refresh&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;With --incremental: run every job anyway but record fresh fingerprints (implies --incremental).&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--offline&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Disable network access and resolve remote includes only from .bitrab/vendor.lock.&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--changed&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Run jobs affected by committed, staged, unstaged, or untracked changes, plus needs dependents.&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--changes-base&#34;,
+        metavar=&#34;REF&#34;,
+        help=&#34;Compare changes against REF instead of the detected default-branch merge-base.&#34;,
+    )
+    run_parser.add_argument(
+        &#34;--no-include-cache&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Bypass transparent remote-include cache reads and writes.&#34;,
+    )
     run_parser.set_defaults(func=cmd_run)
 
     # Watch command
@@ -738,6 +922,7 @@ Version: {__version__}
             &#34;Watch .gitlab-ci.yml and local include files for changes, re-running the pipeline automatically on each save.&#34;
         ),
     )
+    add_input_arguments(watch_parser)
     watch_parser.add_argument(&#34;--dry-run&#34;, action=&#34;store_true&#34;, help=&#34;Use dry-run mode on each triggered run&#34;)
     watch_parser.add_argument(&#34;--parallel&#34;, &#34;-j&#34;, type=int, metavar=&#34;N&#34;, help=&#34;Number of parallel jobs per stage&#34;)
     watch_parser.add_argument(&#34;--jobs&#34;, nargs=&#34;*&#34;, metavar=&#34;JOB&#34;, help=&#34;Run only specified jobs&#34;)
@@ -753,10 +938,11 @@ Version: {__version__}
         action=&#34;store_true&#34;,
         help=&#34;Run jobs one at a time in the project root (disables worktrees).&#34;,
     )
+    add_worktree_arguments(watch_parser)
     watch_parser.add_argument(
-        &#34;--no-worktrees&#34;,
+        &#34;--no-include-cache&#34;,
         action=&#34;store_true&#34;,
-        help=&#34;Disable per-job git worktree isolation.&#34;,
+        help=&#34;Refetch remote includes on every watch reload.&#34;,
     )
     watch_parser.set_defaults(func=cmd_watch)
 
@@ -764,6 +950,7 @@ Version: {__version__}
     list_parser = subparsers.add_parser(
         &#34;list&#34;, help=&#34;List all jobs in the pipeline&#34;, description=&#34;Display all jobs organized by stages&#34;
     )
+    add_input_arguments(list_parser)
     list_parser.set_defaults(func=cmd_list)
 
     # Validate command
@@ -772,18 +959,45 @@ Version: {__version__}
         help=&#34;Validate pipeline configuration&#34;,
         description=&#34;Check pipeline configuration for errors and warnings&#34;,
     )
+    add_input_arguments(validate_parser)
     validate_parser.add_argument(
         &#34;--json&#34;, dest=&#34;output_json&#34;, action=&#34;store_true&#34;, help=&#34;Output validated pipeline configuration as JSON&#34;
     )
+    validate_parser.add_argument(
+        &#34;--offline&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Disable network access and resolve remote includes only from .bitrab/vendor.lock.&#34;,
+    )
+    validate_parser.add_argument(
+        &#34;--no-include-cache&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Bypass transparent remote-include cache reads and writes.&#34;,
+    )
     validate_parser.set_defaults(func=cmd_validate)
 
-    # Lint command
-    lint_parser = subparsers.add_parser(
-        &#34;lint&#34;,
-        help=&#34;Lint configuration using GitLab API&#34;,
-        description=&#34;Validate configuration against GitLab&#39;s official linter (not implemented)&#34;,
+    vendor_parser = subparsers.add_parser(
+        &#34;vendor&#34;,
+        help=&#34;Snapshot remote includes for reproducible offline use&#34;,
+        description=&#34;Download the complete remote include graph into .bitrab/vendor/ and write vendor.lock.&#34;,
     )
-    lint_parser.set_defaults(func=cmd_lint)
+    vendor_parser.add_argument(
+        &#34;--check&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Check lock hashes and ensure every remote include is vendored without using the network.&#34;,
+    )
+    vendor_parser.set_defaults(func=cmd_vendor)
+
+    hook_parser = subparsers.add_parser(
+        &#34;install-hook&#34;,
+        help=&#34;Install the changed-jobs quality gate as a git pre-push hook&#34;,
+        description=&#34;Install or remove bitrab&#39;s managed block in .git/hooks/pre-push.&#34;,
+    )
+    hook_parser.add_argument(
+        &#34;--uninstall&#34;,
+        action=&#34;store_true&#34;,
+        help=&#34;Remove only the bitrab-managed hook block.&#34;,
+    )
+    hook_parser.set_defaults(func=cmd_install_hook)
 
     # Graph command
     graph_parser = subparsers.add_parser(
@@ -791,6 +1005,7 @@ Version: {__version__}
         help=&#34;Generate pipeline dependency graph&#34;,
         description=&#34;Render a visual representation of pipeline stages and job dependencies.&#34;,
     )
+    add_input_arguments(graph_parser)
     graph_parser.add_argument(
         &#34;--format&#34;,
         choices=[&#34;text&#34;, &#34;dot&#34;],
@@ -805,6 +1020,7 @@ Version: {__version__}
         help=&#34;Debug pipeline configuration&#34;,
         description=&#34;Show debug information about pipeline and environment&#34;,
     )
+    add_input_arguments(debug_parser)
     debug_parser.set_defaults(func=cmd_debug)
 
     # Clean command
@@ -818,9 +1034,9 @@ Version: {__version__}
     )
     clean_parser.add_argument(
         &#34;--what&#34;,
-        choices=[&#34;all&#34;, &#34;artifacts&#34;, &#34;jobs&#34;, &#34;worktrees&#34;],
+        choices=[&#34;all&#34;, &#34;artifacts&#34;, &#34;jobs&#34;, &#34;worktrees&#34;, &#34;cache&#34;, &#34;fingerprints&#34;],
         default=&#34;all&#34;,
-        help=&#34;What to clean: all (default), artifacts only, job dirs only, or worktrees only&#34;,
+        help=&#34;What to clean: all (default), artifacts only, job dirs only, worktrees only, cache only, or fingerprints only&#34;,
     )
     clean_parser.set_defaults(func=cmd_clean)
 
@@ -868,9 +1084,9 @@ Version: {__version__}
     folder_clean.add_argument(&#34;--dry-run&#34;, action=&#34;store_true&#34;, help=&#34;Preview what would be removed&#34;)
     folder_clean.add_argument(
         &#34;--what&#34;,
-        choices=[&#34;all&#34;, &#34;artifacts&#34;, &#34;jobs&#34;, &#34;worktrees&#34;],
+        choices=[&#34;all&#34;, &#34;artifacts&#34;, &#34;jobs&#34;, &#34;worktrees&#34;, &#34;cache&#34;, &#34;fingerprints&#34;],
         default=&#34;all&#34;,
-        help=&#34;What to clean: all (default), artifacts only, job dirs only, or worktrees only&#34;,
+        help=&#34;What to clean: all (default), artifacts only, job dirs only, worktrees only, cache only, or fingerprints only&#34;,
     )
     folder_clean.set_defaults(func=cmd_folder, folder_cmd=&#34;clean&#34;)
 
@@ -880,36 +1096,62 @@ Version: {__version__}
 </details>
 <div class="desc"><p>Create and configure the argument parser.</p></div>
 </dd>
-<dt id="bitrab.cli.load_and_process_config"><code class="name flex">
-<span>def <span class="ident">load_and_process_config</span></span>(<span>config_path: Path) ‑> tuple[dict, typing.Any]</span>
+<dt id="bitrab.cli.input_prompt_enabled"><code class="name flex">
+<span>def <span class="ident">input_prompt_enabled</span></span>(<span>args: argparse.Namespace) ‑> bool</span>
 </code></dt>
 <dd>
 <details class="source">
 <summary>
 <span>Expand source code</span>
 </summary>
-<pre><code class="python">def load_and_process_config(config_path: Path) -&gt; tuple[dict, Any]:
+<pre><code class="python">def input_prompt_enabled(args: argparse.Namespace) -&gt; bool:
+    &#34;&#34;&#34;Return True when the command may prompt for missing root inputs.&#34;&#34;&#34;
+    return bool(getattr(args, &#34;prompt_inputs&#34;, False) and sys.stdin.isatty())</code></pre>
+</details>
+<div class="desc"><p>Return True when the command may prompt for missing root inputs.</p></div>
+</dd>
+<dt id="bitrab.cli.load_and_process_config"><code class="name flex">
+<span>def <span class="ident">load_and_process_config</span></span>(<span>config_path: Path,<br>input_values: dict[str, str] | None = None,<br>prompt_missing_inputs: bool = False,<br>offline: bool = False,<br>no_include_cache: bool = False) ‑> tuple[dict[str, typing.Any], typing.Any]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def load_and_process_config(
+    config_path: Path,
+    input_values: dict[str, str] | None = None,
+    prompt_missing_inputs: bool = False,
+    offline: bool = False,
+    no_include_cache: bool = False,
+) -&gt; tuple[dict[str, Any], Any]:
     &#34;&#34;&#34;Load and process configuration, returning raw config and pipeline config.&#34;&#34;&#34;
     try:
-        loader = _get_configuration_loader()()
+        loader = _get_configuration_loader()(
+            base_path=project_root_for(config_path),
+            offline=offline,
+            no_include_cache=no_include_cache,
+        )
         processor = _get_pipeline_processor()()
 
-        raw_config = loader.load_config(config_path)
+        raw_config = loader.load_config_with_inputs(
+            config_path,
+            input_values=input_values,
+            prompt_missing_inputs=prompt_missing_inputs,
+        )
+        from bitrab.plan import apply_workflow_rules
+
+        raw_config, workflow_skipped = apply_workflow_rules(raw_config, project_root_for(config_path))
         pipeline_config = processor.process_config(raw_config)
+        pipeline_config.workflow_skipped = workflow_skipped
 
         return raw_config, pipeline_config
     except (BitrabError, GitlabRunnerError) as e:
         safe_print(f&#34;❌ Configuration error: {e}&#34;, file=sys.stderr)
-        if DEBUG:
-            sys.exit(1)
-        else:
-            raise
+        raise
     except Exception as e:
         safe_print(f&#34;❌ Unexpected error loading config: {e}&#34;, file=sys.stderr)
-        if DEBUG:
-            sys.exit(1)
-        else:
-            raise</code></pre>
+        raise</code></pre>
 </details>
 <div class="desc"><p>Load and process configuration, returning raw config and pipeline config.</p></div>
 </dd>
@@ -949,15 +1191,50 @@ Version: {__version__}
         args.no_worktrees = False
         args.exit_on_completion = False
         args.yes = False
+        args.inputs = None
+        args.prompt_inputs = False
+        args.offline = False
+        args.changed = False
+        args.changes_base = None
+        args.no_include_cache = False
 
     # Execute the command
     try:
         args.func(args)
     except AttributeError:
         parser.print_help()
+        sys.exit(1)
+    except (BitrabError, GitlabRunnerError):
+        sys.exit(1)
+    except Exception:
+        if DEBUG:
+            raise
         sys.exit(1)</code></pre>
 </details>
 <div class="desc"><p>Main entry point.</p></div>
+</dd>
+<dt id="bitrab.cli.parse_input_args"><code class="name flex">
+<span>def <span class="ident">parse_input_args</span></span>(<span>values: list[str] | None) ‑> dict[str, str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def parse_input_args(values: list[str] | None) -&gt; dict[str, str]:
+    &#34;&#34;&#34;Parse repeated ``--input KEY=VALUE`` CLI arguments.&#34;&#34;&#34;
+    parsed: dict[str, str] = {}
+    for raw in values or []:
+        if &#34;=&#34; not in raw:
+            raise GitlabRunnerError(f&#34;Invalid --input value {raw!r}; expected KEY=VALUE&#34;)
+        key, _, value = raw.partition(&#34;=&#34;)
+        key = key.strip()
+        if not key:
+            raise GitlabRunnerError(f&#34;Invalid --input value {raw!r}; key cannot be empty&#34;)
+        parsed[key] = value
+    return parsed</code></pre>
+</details>
+<div class="desc"><p>Parse repeated <code>--input KEY=VALUE</code> CLI arguments.</p></div>
 </dd>
 <dt id="bitrab.cli.resolve_config_path"><code class="name flex">
 <span>def <span class="ident">resolve_config_path</span></span>(<span>explicit_config: str | None) ‑> pathlib.Path</span>
@@ -968,12 +1245,17 @@ Version: {__version__}
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def resolve_config_path(explicit_config: str | None) -&gt; Path:
-    &#34;&#34;&#34;Resolve the config file path, preferring .bitrab-ci.yml over .gitlab-ci.yml.
+    &#34;&#34;&#34;Resolve the config file path from up to three candidate locations.
 
     When the user supplies an explicit path, use it as-is.  When no path is
-    given, check for .bitrab-ci.yml first; fall back to .gitlab-ci.yml.  A
-    warning is printed only when *both* files coexist and the caller did not
-    specify a path, so the user knows which file was chosen.
+    given, search in priority order:
+
+      1. ``.bitrab/.bitrab-ci.yml``  — project-local bitrab config folder
+      2. ``.bitrab-ci.yml``          — root-level bitrab override
+      3. ``.gitlab-ci.yml``          — standard GitLab CI file (fallback)
+
+    A warning is logged whenever more than one candidate exists so the user
+    knows which file was chosen.
 
     This is intentionally centralised here so that every command (run, validate,
     list, graph, debug, watch) follows the exact same resolution rule and the
@@ -982,28 +1264,66 @@ Version: {__version__}
     if explicit_config:
         return Path(explicit_config)
 
-    bitrab_ci = Path(&#34;.bitrab-ci.yml&#34;)
+    dot_bitrab_dir = Path(&#34;.bitrab&#34;) / &#34;.bitrab-ci.yml&#34;
+    root_bitrab = Path(&#34;.bitrab-ci.yml&#34;)
     gitlab_ci = Path(&#34;.gitlab-ci.yml&#34;)
 
-    if bitrab_ci.exists():
-        if gitlab_ci.exists():
-            safe_print(
-                &#34;⚠️  Both .bitrab-ci.yml and .gitlab-ci.yml exist. Using .bitrab-ci.yml — pass -c .gitlab-ci.yml explicitly to use the other one.&#34;
-            )
-        return bitrab_ci
+    candidates = [p for p in (dot_bitrab_dir, root_bitrab, gitlab_ci) if p.exists()]
+
+    if len(candidates) &gt; 1:
+        names = &#34;, &#34;.join(str(p) for p in candidates)
+        chosen = candidates[0]
+        logger.warning(
+            &#34;Multiple CI config files found (%s). Using %s — pass -c &lt;path&gt; explicitly to use a different one.&#34;,
+            names,
+            chosen,
+        )
+        return chosen
+
+    if candidates:
+        return candidates[0]
 
     return gitlab_ci</code></pre>
 </details>
-<div class="desc"><p>Resolve the config file path, preferring .bitrab-ci.yml over .gitlab-ci.yml.</p>
+<div class="desc"><p>Resolve the config file path from up to three candidate locations.</p>
 <p>When the user supplies an explicit path, use it as-is.
 When no path is
-given, check for .bitrab-ci.yml first; fall back to .gitlab-ci.yml.
-A
-warning is printed only when <em>both</em> files coexist and the caller did not
-specify a path, so the user knows which file was chosen.</p>
+given, search in priority order:</p>
+<ol>
+<li><code>.bitrab/.bitrab-ci.yml</code>
+— project-local bitrab config folder</li>
+<li><code>.bitrab-ci.yml</code>
+— root-level bitrab override</li>
+<li><code>.gitlab-ci.yml</code>
+— standard GitLab CI file (fallback)</li>
+</ol>
+<p>A warning is logged whenever more than one candidate exists so the user
+knows which file was chosen.</p>
 <p>This is intentionally centralised here so that every command (run, validate,
 list, graph, debug, watch) follows the exact same resolution rule and the
 user can never accidentally validate one file and run another.</p></div>
+</dd>
+<dt id="bitrab.cli.serial_choice"><code class="name flex">
+<span>def <span class="ident">serial_choice</span></span>(<span>args: argparse.Namespace) ‑> bool | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def serial_choice(args: argparse.Namespace) -&gt; bool | None:
+    &#34;&#34;&#34;Return the command line&#39;s serial setting, or None to use pyproject.toml.
+
+    An explicit ``--parallel`` overrides ``serial = true``, so that a project can run
+    serially on a developer&#39;s machine and in parallel in CI.
+    &#34;&#34;&#34;
+    if getattr(args, &#34;serial&#34;, False):
+        return True
+    return None if getattr(args, &#34;parallel&#34;, None) is None else False</code></pre>
+</details>
+<div class="desc"><p>Return the command line's serial setting, or None to use pyproject.toml.</p>
+<p>An explicit <code>--parallel</code> overrides <code>serial = true</code>, so that a project can run
+serially on a developer's machine and in parallel in CI.</p></div>
 </dd>
 <dt id="bitrab.cli.setup_logging"><code class="name flex">
 <span>def <span class="ident">setup_logging</span></span>(<span>verbose: bool, quiet: bool) ‑> None</span>
@@ -1015,8 +1335,6 @@ user can never accidentally validate one file and run another.</p></div>
 </summary>
 <pre><code class="python">def setup_logging(verbose: bool, quiet: bool) -&gt; None:
     &#34;&#34;&#34;Configure logging based on verbosity flags.&#34;&#34;&#34;
-    import logging
-
     if quiet:
         level = logging.ERROR
     elif verbose:
@@ -1027,6 +1345,55 @@ user can never accidentally validate one file and run another.</p></div>
     logging.basicConfig(level=level, format=&#34;%(levelname)s: %(message)s&#34;)</code></pre>
 </details>
 <div class="desc"><p>Configure logging based on verbosity flags.</p></div>
+</dd>
+<dt id="bitrab.cli.stop_on_terminate"><code class="name flex">
+<span>def <span class="ident">stop_on_terminate</span></span>(<span>) ‑> Iterator[None]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@contextmanager
+def stop_on_terminate() -&gt; Iterator[None]:
+    &#34;&#34;&#34;Treat SIGTERM like Ctrl-C while a pipeline runs.
+
+    CI systems and ``timeout`` stop bitrab with SIGTERM.  Jobs run in sessions of their
+    own, so dying at once would leave them behind.
+    &#34;&#34;&#34;
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(_signum: int, _frame: Any) -&gt; None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)</code></pre>
+</details>
+<div class="desc"><p>Treat SIGTERM like Ctrl-C while a pipeline runs.</p>
+<p>CI systems and <code>timeout</code> stop bitrab with SIGTERM.
+Jobs run in sessions of their
+own, so dying at once would leave them behind.</p></div>
+</dd>
+<dt id="bitrab.cli.worktree_choice"><code class="name flex">
+<span>def <span class="ident">worktree_choice</span></span>(<span>args: argparse.Namespace) ‑> bool | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def worktree_choice(args: argparse.Namespace) -&gt; bool | None:
+    &#34;&#34;&#34;Return the command line&#39;s worktree setting, or None to use pyproject.toml.&#34;&#34;&#34;
+    if getattr(args, &#34;worktrees&#34;, False):
+        return True
+    return False if getattr(args, &#34;no_worktrees&#34;, False) else None</code></pre>
+</details>
+<div class="desc"><p>Return the command line's worktree setting, or None to use pyproject.toml.</p></div>
 </dd>
 </dl>
 </section>
@@ -1045,21 +1412,29 @@ user can never accidentally validate one file and run another.</p></div>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.cli.add_input_arguments" href="#bitrab.cli.add_input_arguments">add_input_arguments</a></code></li>
+<li><code><a title="bitrab.cli.add_worktree_arguments" href="#bitrab.cli.add_worktree_arguments">add_worktree_arguments</a></code></li>
 <li><code><a title="bitrab.cli.cmd_clean" href="#bitrab.cli.cmd_clean">cmd_clean</a></code></li>
 <li><code><a title="bitrab.cli.cmd_debug" href="#bitrab.cli.cmd_debug">cmd_debug</a></code></li>
 <li><code><a title="bitrab.cli.cmd_folder" href="#bitrab.cli.cmd_folder">cmd_folder</a></code></li>
 <li><code><a title="bitrab.cli.cmd_graph" href="#bitrab.cli.cmd_graph">cmd_graph</a></code></li>
-<li><code><a title="bitrab.cli.cmd_lint" href="#bitrab.cli.cmd_lint">cmd_lint</a></code></li>
+<li><code><a title="bitrab.cli.cmd_install_hook" href="#bitrab.cli.cmd_install_hook">cmd_install_hook</a></code></li>
 <li><code><a title="bitrab.cli.cmd_list" href="#bitrab.cli.cmd_list">cmd_list</a></code></li>
 <li><code><a title="bitrab.cli.cmd_logs" href="#bitrab.cli.cmd_logs">cmd_logs</a></code></li>
 <li><code><a title="bitrab.cli.cmd_run" href="#bitrab.cli.cmd_run">cmd_run</a></code></li>
 <li><code><a title="bitrab.cli.cmd_validate" href="#bitrab.cli.cmd_validate">cmd_validate</a></code></li>
+<li><code><a title="bitrab.cli.cmd_vendor" href="#bitrab.cli.cmd_vendor">cmd_vendor</a></code></li>
 <li><code><a title="bitrab.cli.cmd_watch" href="#bitrab.cli.cmd_watch">cmd_watch</a></code></li>
 <li><code><a title="bitrab.cli.create_parser" href="#bitrab.cli.create_parser">create_parser</a></code></li>
+<li><code><a title="bitrab.cli.input_prompt_enabled" href="#bitrab.cli.input_prompt_enabled">input_prompt_enabled</a></code></li>
 <li><code><a title="bitrab.cli.load_and_process_config" href="#bitrab.cli.load_and_process_config">load_and_process_config</a></code></li>
 <li><code><a title="bitrab.cli.main" href="#bitrab.cli.main">main</a></code></li>
+<li><code><a title="bitrab.cli.parse_input_args" href="#bitrab.cli.parse_input_args">parse_input_args</a></code></li>
 <li><code><a title="bitrab.cli.resolve_config_path" href="#bitrab.cli.resolve_config_path">resolve_config_path</a></code></li>
+<li><code><a title="bitrab.cli.serial_choice" href="#bitrab.cli.serial_choice">serial_choice</a></code></li>
 <li><code><a title="bitrab.cli.setup_logging" href="#bitrab.cli.setup_logging">setup_logging</a></code></li>
+<li><code><a title="bitrab.cli.stop_on_terminate" href="#bitrab.cli.stop_on_terminate">stop_on_terminate</a></code></li>
+<li><code><a title="bitrab.cli.worktree_choice" href="#bitrab.cli.worktree_choice">worktree_choice</a></code></li>
 </ul>
 </li>
 </ul>

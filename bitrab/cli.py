@@ -8,8 +8,11 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import signal
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -201,6 +204,38 @@ def input_prompt_enabled(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "prompt_inputs", False) and sys.stdin.isatty())
 
 
+def serial_choice(args: argparse.Namespace) -> bool | None:
+    """Return the command line's serial setting, or None to use pyproject.toml.
+
+    An explicit ``--parallel`` overrides ``serial = true``, so that a project can run
+    serially on a developer's machine and in parallel in CI.
+    """
+    if getattr(args, "serial", False):
+        return True
+    return None if getattr(args, "parallel", None) is None else False
+
+
+@contextmanager
+def stop_on_terminate() -> Iterator[None]:
+    """Treat SIGTERM like Ctrl-C while a pipeline runs.
+
+    CI systems and ``timeout`` stop bitrab with SIGTERM.  Jobs run in sessions of their
+    own, so dying at once would leave them behind.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def worktree_choice(args: argparse.Namespace) -> bool | None:
     """Return the command line's worktree setting, or None to use pyproject.toml."""
     if getattr(args, "worktrees", False):
@@ -299,7 +334,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
         # --serial forces one-job-at-a-time + no worktrees (for autofixers).
         # --worktrees / --no-worktrees override pyproject.toml without forcing serial execution.
-        serial = getattr(args, "serial", False) or None
+        serial = serial_choice(args)
         use_worktrees = worktree_choice(args)
 
         yes = getattr(args, "yes", False)
@@ -331,28 +366,29 @@ def cmd_run(args: argparse.Namespace) -> None:
                     elif answer == "s":
                         serial = True
 
-        completed = runner.run_pipeline(
-            config_path=config_path,
-            maximum_degree_of_parallelism=args.parallel,
-            dry_run=args.dry_run,
-            use_tui=use_tui,
-            ci_mode=ci_mode,
-            job_filter=job_filter,
-            stage_filter=stage_filter,
-            parallel_backend=getattr(args, "parallel_backend", None),
-            serial=serial,
-            use_worktrees=use_worktrees,
-            exit_on_completion=getattr(args, "exit_on_completion", False),
-            input_values=parse_input_args(getattr(args, "inputs", None)),
-            prompt_missing_inputs=input_prompt_enabled(args),
-            no_cache=getattr(args, "no_cache", False),
-            incremental=getattr(args, "incremental", False),
-            refresh=getattr(args, "refresh", False),
-            offline=getattr(args, "offline", False),
-            changed=getattr(args, "changed", False),
-            changes_base=getattr(args, "changes_base", None),
-            no_include_cache=getattr(args, "no_include_cache", False),
-        )
+        with stop_on_terminate():
+            completed = runner.run_pipeline(
+                config_path=config_path,
+                maximum_degree_of_parallelism=args.parallel,
+                dry_run=args.dry_run,
+                use_tui=use_tui,
+                ci_mode=ci_mode,
+                job_filter=job_filter,
+                stage_filter=stage_filter,
+                parallel_backend=getattr(args, "parallel_backend", None),
+                serial=serial,
+                use_worktrees=use_worktrees,
+                exit_on_completion=getattr(args, "exit_on_completion", False),
+                input_values=parse_input_args(getattr(args, "inputs", None)),
+                prompt_missing_inputs=input_prompt_enabled(args),
+                no_cache=getattr(args, "no_cache", False),
+                incremental=getattr(args, "incremental", False),
+                refresh=getattr(args, "refresh", False),
+                offline=getattr(args, "offline", False),
+                changed=getattr(args, "changed", False),
+                changes_base=getattr(args, "changes_base", None),
+                no_include_cache=getattr(args, "no_include_cache", False),
+            )
         if completed is False:
             sys.exit(3)
 
@@ -653,14 +689,15 @@ def cmd_watch(args: argparse.Namespace) -> None:
         "job_filter": args.jobs or None,
         "stage_filter": args.stage or None,
         "parallel_backend": getattr(args, "parallel_backend", None),
-        "serial": True if getattr(args, "serial", False) else None,
+        "serial": serial_choice(args),
         "use_worktrees": worktree_choice(args),
         "input_values": parse_input_args(getattr(args, "inputs", None)),
         "prompt_missing_inputs": input_prompt_enabled(args),
         "no_include_cache": getattr(args, "no_include_cache", False),
     }
 
-    run_watch(config_path.resolve(), runner_kwargs)
+    with stop_on_terminate():
+        run_watch(config_path.resolve(), runner_kwargs)
 
 
 def cmd_graph(args: argparse.Namespace) -> None:
@@ -908,7 +945,7 @@ Version: {__version__}
         "-j",
         type=int,
         metavar="N",
-        help="Number of parallel jobs per stage (default: number of CPU cores)",
+        help="Run up to N jobs at the same time (default: number of CPU cores). Overrides serial = true in pyproject.toml.",
     )
     run_parser.add_argument(
         "--jobs", nargs="*", metavar="JOB", help="Run only specified jobs (if not specified, run all jobs)"

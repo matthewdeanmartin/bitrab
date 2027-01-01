@@ -32,26 +32,19 @@ This checks the YAML against GitLab's schema, then reports features that bitrab 
 ## 3. Run the pipeline locally
 
 ```bash
-bitrab run --no-tui --parallel 1
+bitrab run --serial
 ```
 
-That is the safest starting point: plain output and one job at a time in the real workspace.[^cli][^stage]
+Jobs run one at a time in your working directory.[^cli][^stage]
 
-## 4. Speed it up when jobs are independent
+## 4. Run it in parallel in CI
 
 ```bash
 bitrab run --no-tui --parallel 4
 ```
 
-Jobs in the same stage can run concurrently, and DAG pipelines can also release work as dependencies complete. Jobs
-share your project directory. If parallel jobs write the same files, add `--worktrees` to give each one its own checkout
-of `HEAD`.[^stage]
-
-If the jobs must not overlap at all, run them one at a time:
-
-```bash
-bitrab run --no-tui --serial
-```
+Independent jobs share one runner and one environment, which is where the time savings are. See
+[Serial or parallel](running.md#serial-or-parallel) for the rules and for complete CI examples.
 
 ## 5. Run only part of the pipeline
 

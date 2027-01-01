@@ -15,3 +15,7 @@ class JobExecutionError(GitlabRunnerError):
 
 class JobTimeoutError(JobExecutionError):
     """Raised when a job exceeds its configured timeout."""
+
+
+class JobCancelledError(JobExecutionError):
+    """Raised when a job is stopped on request, by Ctrl-C or from the TUI."""

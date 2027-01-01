@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1">
+<meta name="generator" content="pdoc3 0.11.6">
+<title>bitrab.execution.cache API documentation</title>
+<meta name="description" content="Local execution of GitLab ``cache:`` semantics …">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/10up-sanitize.css/13.0.0/sanitize.min.css" integrity="sha512-y1dtMcuvtTMJc1yPgEqF0ZjQbhnc/bFhyvIyVNb9Zk5mIGtqVaAB1Ttl28su8AvFMOY0EwRbAe+HCLqj6W7/KA==" crossorigin>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/10up-sanitize.css/13.0.0/typography.min.css" integrity="sha512-Y1DYSb995BAfxobCkKepB1BqJJTPrOp3zPL74AWFugHHmmdcvO+C48WLrUOlhGMc0QG7AE3f7gmvvcrmX2fDoA==" crossorigin>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/default.min.css" crossorigin>
+<style>:root{--highlight-color:#fe9}.flex{display:flex !important}body{line-height:1.5em}#content{padding:20px}#sidebar{padding:1.5em;overflow:hidden}#sidebar > *:last-child{margin-bottom:2cm}.http-server-breadcrumbs{font-size:130%;margin:0 0 15px 0}#footer{font-size:.75em;padding:5px 30px;border-top:1px solid #ddd;text-align:right}#footer p{margin:0 0 0 1em;display:inline-block}#footer p:last-child{margin-right:30px}h1,h2,h3,h4,h5{font-weight:300}h1{font-size:2.5em;line-height:1.1em}h2{font-size:1.75em;margin:2em 0 .50em 0}h3{font-size:1.4em;margin:1.6em 0 .7em 0}h4{margin:0;font-size:105%}h1:target,h2:target,h3:target,h4:target,h5:target,h6:target{background:var(--highlight-color);padding:.2em 0}a{color:#058;text-decoration:none;transition:color .2s ease-in-out}a:visited{color:#503}a:hover{color:#b62}.title code{font-weight:bold}h2[id^="header-"]{margin-top:2em}.ident{color:#900;font-weight:bold}pre code{font-size:.8em;line-height:1.4em;padding:1em;display:block}code{background:#f3f3f3;font-family:"DejaVu Sans Mono",monospace;padding:1px 4px;overflow-wrap:break-word}h1 code{background:transparent}pre{border-top:1px solid #ccc;border-bottom:1px solid #ccc;margin:1em 0}#http-server-module-list{display:flex;flex-flow:column}#http-server-module-list div{display:flex}#http-server-module-list dt{min-width:10%}#http-server-module-list p{margin-top:0}.toc ul,#index{list-style-type:none;margin:0;padding:0}#index code{background:transparent}#index h3{border-bottom:1px solid #ddd}#index ul{padding:0}#index h4{margin-top:.6em;font-weight:bold}@media (min-width:200ex){#index .two-column{column-count:2}}@media (min-width:300ex){#index .two-column{column-count:3}}dl{margin-bottom:2em}dl dl:last-child{margin-bottom:4em}dd{margin:0 0 1em 3em}#header-classes + dl > dd{margin-bottom:3em}dd dd{margin-left:2em}dd p{margin:10px 0}.name{background:#eee;font-size:.85em;padding:5px 10px;display:inline-block;min-width:40%}.name:hover{background:#e0e0e0}dt:target .name{background:var(--highlight-color)}.name > span:first-child{white-space:nowrap}.name.class > span:nth-child(2){margin-left:.4em}.inherited{color:#999;border-left:5px solid #eee;padding-left:1em}.inheritance em{font-style:normal;font-weight:bold}.desc h2{font-weight:400;font-size:1.25em}.desc h3{font-size:1em}.desc dt code{background:inherit}.source > summary,.git-link-div{color:#666;text-align:right;font-weight:400;font-size:.8em;text-transform:uppercase}.source summary > *{white-space:nowrap;cursor:pointer}.git-link{color:inherit;margin-left:1em}.source pre{max-height:500px;overflow:auto;margin:0}.source pre code{font-size:12px;overflow:visible;min-width:max-content}.hlist{list-style:none}.hlist li{display:inline}.hlist li:after{content:',\2002'}.hlist li:last-child:after{content:none}.hlist .hlist{display:inline;padding-left:1em}img{max-width:100%}td{padding:0 .5em}.admonition{padding:.1em 1em;margin:1em 0}.admonition-title{font-weight:bold}.admonition.note,.admonition.info,.admonition.important{background:#aef}.admonition.todo,.admonition.versionadded,.admonition.tip,.admonition.hint{background:#dfd}.admonition.warning,.admonition.versionchanged,.admonition.deprecated{background:#fd4}.admonition.error,.admonition.danger,.admonition.caution{background:lightpink}</style>
+<style media="screen and (min-width: 700px)">@media screen and (min-width:700px){#sidebar{width:30%;height:100vh;overflow:auto;position:sticky;top:0}#content{width:70%;max-width:100ch;padding:3em 4em;border-left:1px solid #ddd}pre code{font-size:1em}.name{font-size:1em}main{display:flex;flex-direction:row-reverse;justify-content:flex-end}.toc ul ul,#index ul ul{padding-left:1em}.toc > ul > li{margin-top:.5em}}</style>
+<style media="print">@media print{#sidebar h1{page-break-before:always}.source{display:none}}@media print{*{background:transparent !important;color:#000 !important;box-shadow:none !important;text-shadow:none !important}a[href]:after{content:" (" attr(href) ")";font-size:90%}a[href][title]:after{content:none}abbr[title]:after{content:" (" attr(title) ")"}.ir a:after,a[href^="javascript:"]:after,a[href^="#"]:after{content:""}pre,blockquote{border:1px solid #999;page-break-inside:avoid}thead{display:table-header-group}tr,img{page-break-inside:avoid}img{max-width:100% !important}@page{margin:0.5cm}p,h2,h3{orphans:3;widows:3}h1,h2,h3,h4,h5,h6{page-break-after:avoid}}</style>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha512-D9gUyxqja7hBtkWpPWGt9wfbfaMGVt9gnyCvYa+jojwwPHLCzUm5i8rpk7vD7wNee9bA35eYIjobYPaQuKS1MQ==" crossorigin></script>
+<script>window.addEventListener('DOMContentLoaded', () => {
+hljs.configure({languages: ['bash', 'css', 'diff', 'graphql', 'ini', 'javascript', 'json', 'plaintext', 'python', 'python-repl', 'rust', 'shell', 'sql', 'typescript', 'xml', 'yaml']});
+hljs.highlightAll();
+/* Collapse source docstrings */
+setTimeout(() => {
+[...document.querySelectorAll('.hljs.language-python > .hljs-string')]
+.filter(el => el.innerHTML.length > 200 && ['"""', "'''"].includes(el.innerHTML.substring(0, 3)))
+.forEach(el => {
+let d = document.createElement('details');
+d.classList.add('hljs-string');
+d.innerHTML = '<summary>"""</summary>' + el.innerHTML.substring(3);
+el.replaceWith(d);
+});
+}, 100);
+})</script>
+</head>
+<body>
+<main>
+<article id="content">
+<header>
+<h1 class="title">Module <code>bitrab.execution.cache</code></h1>
+</header>
+<section id="section-intro">
+<p>Local execution of GitLab <code>cache:</code> semantics.</p>
+<p>Before a job's <code>before_script</code> runs:
+- Each cache entry with policy <code>pull-push</code> or <code>pull</code> is restored from
+the store into the job's working directory.
+A missing key is a silent
+cache miss (logged at INFO).</p>
+<p>After a job's scripts finish:
+- Each entry with policy <code>pull-push</code> or <code>push</code> is saved, subject to
+<code>when:</code> (on_success / on_failure / always) vs. whether the job
+succeeded.</p>
+<p>Storage layout (shared filesystem, multiple writers — see sprints/README.md):</p>
+<pre><code>&lt;project&gt;/.bitrab/cache/
+    .tmp/&lt;key&gt;-&lt;pid&gt;-&lt;token&gt;/   staging area for in-flight saves
+    &lt;key&gt;.lock                  per-key advisory lock file
+    &lt;key&gt;/latest                pointer file naming the live generation
+    &lt;key&gt;/&lt;generation&gt;/         one complete, immutable snapshot
+</code></pre>
+<p>Saves stage into <code>.tmp/</code> then atomically rename the staged directory to a
+fresh generation and atomically publish it by rewriting the <code>latest</code>
+pointer (write temp file + <code>os.replace</code>).
+Readers resolve <code>latest</code> and
+copy from that generation while holding the per-key lock, so they can never
+observe a half-written cache.
+On lock timeout the cache step is skipped
+with a warning rather than failing the job.</p>
+<p>The store lives under the <em>project root</em> (never a worktree) so parallel
+worktree jobs share caches.</p>
+</section>
+<section>
+</section>
+<section>
+</section>
+<section>
+<h2 class="section-title" id="header-functions">Functions</h2>
+<dl>
+<dt id="bitrab.execution.cache.cache_root"><code class="name flex">
+<span>def <span class="ident">cache_root</span></span>(<span>project_dir: Path) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def cache_root(project_dir: Path) -&gt; Path:
+    &#34;&#34;&#34;Return the cache store directory for *project_dir*.&#34;&#34;&#34;
+    return project_dir / &#34;.bitrab&#34; / &#34;cache&#34;</code></pre>
+</details>
+<div class="desc"><p>Return the cache store directory for <em>project_dir</em>.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.copy_tree_into"><code class="name flex">
+<span>def <span class="ident">copy_tree_into</span></span>(<span>src_root: Path, target_dir: Path) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def copy_tree_into(src_root: Path, target_dir: Path) -&gt; int:
+    &#34;&#34;&#34;Copy every file under *src_root* into *target_dir*, preserving relative paths.
+
+    Returns the number of files copied.
+    &#34;&#34;&#34;
+    copied = 0
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        rel_dir = Path(dirpath).relative_to(src_root)
+        for dname in dirnames:
+            (target_dir / rel_dir / dname).mkdir(parents=True, exist_ok=True)
+        for fname in filenames:
+            src = Path(dirpath) / fname
+            dest = target_dir / rel_dir / fname
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            _safe_copy2(src, dest)
+            copied += 1
+    return copied</code></pre>
+</details>
+<div class="desc"><p>Copy every file under <em>src_root</em> into <em>target_dir</em>, preserving relative paths.</p>
+<p>Returns the number of files copied.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.expand_variables"><code class="name flex">
+<span>def <span class="ident">expand_variables</span></span>(<span>text: str, env: Mapping[str, str]) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def expand_variables(text: str, env: Mapping[str, str]) -&gt; str:
+    &#34;&#34;&#34;Expand ``$VAR`` and ``${VAR}`` references in *text* using *env*.
+
+    Unknown variables expand to the empty string, matching shell behaviour.
+    &#34;&#34;&#34;
+
+    def replace(match: re.Match[str]) -&gt; str:
+        name = match.group(1) or match.group(2)
+        return env.get(name, &#34;&#34;)
+
+    return VARIABLE_RE.sub(replace, text)</code></pre>
+</details>
+<div class="desc"><p>Expand <code>$VAR</code> and <code>${VAR}</code> references in <em>text</em> using <em>env</em>.</p>
+<p>Unknown variables expand to the empty string, matching shell behaviour.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.key_dir"><code class="name flex">
+<span>def <span class="ident">key_dir</span></span>(<span>root: Path, sanitized_key: str) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def key_dir(root: Path, sanitized_key: str) -&gt; Path:
+    &#34;&#34;&#34;Return the directory that holds all generations for a key.&#34;&#34;&#34;
+    return root / sanitized_key</code></pre>
+</details>
+<div class="desc"><p>Return the directory that holds all generations for a key.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.lock_path"><code class="name flex">
+<span>def <span class="ident">lock_path</span></span>(<span>root: Path, sanitized_key: str) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def lock_path(root: Path, sanitized_key: str) -&gt; Path:
+    &#34;&#34;&#34;Return the advisory lock file path for a key.&#34;&#34;&#34;
+    return root / f&#34;{sanitized_key}.lock&#34;</code></pre>
+</details>
+<div class="desc"><p>Return the advisory lock file path for a key.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.publish_generation"><code class="name flex">
+<span>def <span class="ident">publish_generation</span></span>(<span>root: Path, sanitized_key: str, staged_dir: Path) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def publish_generation(root: Path, sanitized_key: str, staged_dir: Path) -&gt; Path:
+    &#34;&#34;&#34;Atomically publish *staged_dir* as the new live generation for a key.
+
+    Must be called with the per-key lock held.  The staged directory is
+    renamed to ``&lt;key&gt;/&lt;generation&gt;/`` (the target never pre-exists, so the
+    rename is atomic on Windows too), then the ``latest`` pointer is
+    rewritten via temp-file + ``os.replace``.  Superseded generations are
+    removed best-effort — safe because both readers and writers hold the
+    per-key lock.
+    &#34;&#34;&#34;
+    kdir = key_dir(root, sanitized_key)
+    kdir.mkdir(parents=True, exist_ok=True)
+
+    generation = f&#34;{time.time_ns():x}-{uuid.uuid4().hex[:8]}&#34;
+    gen_dir = kdir / generation
+    os.replace(staged_dir, gen_dir)
+
+    pointer_tmp = kdir / f&#34;{LATEST_POINTER}.{uuid.uuid4().hex[:8]}.tmp&#34;
+    pointer_tmp.write_text(generation, encoding=&#34;utf-8&#34;)
+    os.replace(pointer_tmp, kdir / LATEST_POINTER)
+
+    # Garbage-collect superseded generations.
+    try:
+        for entry in os.scandir(kdir):
+            if entry.is_dir() and entry.name != generation:
+                shutil.rmtree(entry.path, ignore_errors=True)
+    except OSError:
+        pass
+
+    return gen_dir</code></pre>
+</details>
+<div class="desc"><p>Atomically publish <em>staged_dir</em> as the new live generation for a key.</p>
+<p>Must be called with the per-key lock held.
+The staged directory is
+renamed to <code>&lt;key&gt;/&lt;generation&gt;/</code> (the target never pre-exists, so the
+rename is atomic on Windows too), then the <code>latest</code> pointer is
+rewritten via temp-file + <code>os.replace</code>.
+Superseded generations are
+removed best-effort — safe because both readers and writers hold the
+per-key lock.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.read_latest_generation"><code class="name flex">
+<span>def <span class="ident">read_latest_generation</span></span>(<span>root: Path, sanitized_key: str) ‑> pathlib.Path | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def read_latest_generation(root: Path, sanitized_key: str) -&gt; Path | None:
+    &#34;&#34;&#34;Resolve the live generation directory for a key, or None on cache miss.&#34;&#34;&#34;
+    pointer = key_dir(root, sanitized_key) / LATEST_POINTER
+    try:
+        generation = pointer.read_text(encoding=&#34;utf-8&#34;).strip()
+    except OSError:
+        return None
+    if not generation:
+        return None
+    gen_dir = key_dir(root, sanitized_key) / generation
+    return gen_dir if gen_dir.is_dir() else None</code></pre>
+</details>
+<div class="desc"><p>Resolve the live generation directory for a key, or None on cache miss.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.resolve_cache_key"><code class="name flex">
+<span>def <span class="ident">resolve_cache_key</span></span>(<span>cache: CacheConfig, env: Mapping[str, str], files_dir: Path) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def resolve_cache_key(cache: CacheConfig, env: Mapping[str, str], files_dir: Path) -&gt; str:
+    &#34;&#34;&#34;Return the logical cache key for *cache*.
+
+    - ``key: files:`` → SHA-256 over the listed files&#39; contents (missing file
+      → empty content), optionally prefixed by ``key: prefix:``.
+    - ``key: &lt;string&gt;`` → the string with ``$VAR`` references expanded
+      against *env*.
+    - No key → GitLab&#39;s literal ``default``.
+    &#34;&#34;&#34;
+    if cache.key_files:
+        hasher = hashlib.sha256()
+        for rel in cache.key_files[:2]:
+            path = files_dir / rel
+            try:
+                data = path.read_bytes()
+            except OSError:
+                data = b&#34;&#34;  # missing file → empty content, per GitLab
+            hasher.update(data)
+            hasher.update(b&#34;\x00&#34;)  # separator so (a+b, &#34;&#34;) != (a, b)
+        digest = hasher.hexdigest()[:16]
+        prefix = expand_variables(cache.key_prefix, env) if cache.key_prefix else &#34;&#34;
+        return f&#34;{prefix}-{digest}&#34; if prefix else digest
+
+    if cache.key:
+        expanded = expand_variables(cache.key, env).strip()
+        return expanded or DEFAULT_CACHE_KEY
+
+    return DEFAULT_CACHE_KEY</code></pre>
+</details>
+<div class="desc"><p>Return the logical cache key for <em>cache</em>.</p>
+<ul>
+<li><code>key: files:</code> → SHA-256 over the listed files' contents (missing file
+→ empty content), optionally prefixed by <code>key: prefix:</code>.</li>
+<li><code>key: &lt;string&gt;</code> → the string with <code>$VAR</code> references expanded
+against <em>env</em>.</li>
+<li>No key → GitLab's literal <code>default</code>.</li>
+</ul></div>
+</dd>
+<dt id="bitrab.execution.cache.restore_cache_entry"><code class="name flex">
+<span>def <span class="ident">restore_cache_entry</span></span>(<span>key: str, root: Path, target_dir: Path, lock_timeout: float = 30.0) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def restore_cache_entry(
+    key: str,
+    root: Path,
+    target_dir: Path,
+    lock_timeout: float = LOCK_TIMEOUT_SECONDS,
+) -&gt; bool:
+    &#34;&#34;&#34;Restore one cache entry into *target_dir*. Returns True if files landed.
+
+    A missing key is a silent cache miss.  A lock timeout logs a warning and
+    skips the restore rather than failing the job.
+    &#34;&#34;&#34;
+    sanitized = sanitize_cache_key(key)
+    try:
+        with FileLock(lock_path(root, sanitized), timeout=lock_timeout):
+            gen_dir = read_latest_generation(root, sanitized)
+            if gen_dir is None:
+                logger.info(&#34;Cache miss for key %r — nothing to restore.&#34;, key)
+                return False
+            copied = copy_tree_into(gen_dir, target_dir)
+            logger.info(&#34;Restored cache key %r (%d file(s)).&#34;, key, copied)
+            return copied &gt; 0
+    except FileLockTimeout:
+        logger.warning(&#34;Timed out waiting for cache lock on key %r — skipping restore.&#34;, key)
+        return False</code></pre>
+</details>
+<div class="desc"><p>Restore one cache entry into <em>target_dir</em>. Returns True if files landed.</p>
+<p>A missing key is a silent cache miss.
+A lock timeout logs a warning and
+skips the restore rather than failing the job.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.restore_caches"><code class="name flex">
+<span>def <span class="ident">restore_caches</span></span>(<span>job: JobConfig,<br>root: Path,<br>target_dir: Path,<br>env: Mapping[str, str],<br>lock_timeout: float = 30.0) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def restore_caches(
+    job: JobConfig,
+    root: Path,
+    target_dir: Path,
+    env: Mapping[str, str],
+    lock_timeout: float = LOCK_TIMEOUT_SECONDS,
+) -&gt; None:
+    &#34;&#34;&#34;Restore every restorable cache entry of *job* into *target_dir*.
+
+    Entries with ``policy: push`` are save-only and skipped here.
+    &#34;&#34;&#34;
+    for cache in job.cache:
+        if cache.policy == &#34;push&#34;:
+            continue
+        key = resolve_cache_key(cache, env, target_dir)
+        restore_cache_entry(key, root, target_dir, lock_timeout=lock_timeout)</code></pre>
+</details>
+<div class="desc"><p>Restore every restorable cache entry of <em>job</em> into <em>target_dir</em>.</p>
+<p>Entries with <code>policy: push</code> are save-only and skipped here.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.sanitize_cache_key"><code class="name flex">
+<span>def <span class="ident">sanitize_cache_key</span></span>(<span>key: str) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def sanitize_cache_key(key: str) -&gt; str:
+    &#34;&#34;&#34;Return a filesystem-safe directory name for *key*.
+
+    Keys that contain unsafe characters (path separators, etc.) or exceed
+    :data:`MAX_KEY_LENGTH` are turned into ``&lt;cleaned-head&gt;-&lt;sha12&gt;`` so that
+    distinct logical keys never collide on disk.
+    &#34;&#34;&#34;
+    cleaned = UNSAFE_KEY_CHARS_RE.sub(&#34;_&#34;, key)
+    if cleaned == key and 0 &lt; len(cleaned) &lt;= MAX_KEY_LENGTH:
+        return cleaned
+    digest = hashlib.sha256(key.encode(&#34;utf-8&#34;)).hexdigest()[:12]
+    head = cleaned[:48].strip(&#34;_&#34;) or &#34;key&#34;
+    return f&#34;{head}-{digest}&#34;</code></pre>
+</details>
+<div class="desc"><p>Return a filesystem-safe directory name for <em>key</em>.</p>
+<p>Keys that contain unsafe characters (path separators, etc.) or exceed
+:data:<code>MAX_KEY_LENGTH</code> are turned into <code>&lt;cleaned-head&gt;-&lt;sha12&gt;</code> so that
+distinct logical keys never collide on disk.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.save_cache_entry"><code class="name flex">
+<span>def <span class="ident">save_cache_entry</span></span>(<span>cache: CacheConfig,<br>key: str,<br>root: Path,<br>source_dir: Path,<br>lock_timeout: float = 30.0) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def save_cache_entry(
+    cache: CacheConfig,
+    key: str,
+    root: Path,
+    source_dir: Path,
+    lock_timeout: float = LOCK_TIMEOUT_SECONDS,
+) -&gt; bool:
+    &#34;&#34;&#34;Save one cache entry from *source_dir*. Returns True if a generation published.
+
+    All content is staged under ``.tmp/`` first; only the atomic
+    rename + pointer rewrite (under the per-key lock) makes it visible.
+    &#34;&#34;&#34;
+    sanitized = sanitize_cache_key(key)
+    staged_dir = root / &#34;.tmp&#34; / f&#34;{sanitized}-{os.getpid()}-{uuid.uuid4().hex[:8]}&#34;
+    staged_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        matched = stage_matched_paths(cache, source_dir, staged_dir)
+        if matched == 0:
+            logger.info(&#34;Cache key %r: no paths matched — nothing to save.&#34;, key)
+            return False
+
+        try:
+            with FileLock(lock_path(root, sanitized), timeout=lock_timeout):
+                publish_generation(root, sanitized, staged_dir)
+                logger.info(&#34;Saved cache key %r (%d match(es)).&#34;, key, matched)
+                return True
+        except FileLockTimeout:
+            logger.warning(&#34;Timed out waiting for cache lock on key %r — skipping save.&#34;, key)
+            return False
+    finally:
+        if staged_dir.exists():
+            shutil.rmtree(staged_dir, ignore_errors=True)</code></pre>
+</details>
+<div class="desc"><p>Save one cache entry from <em>source_dir</em>. Returns True if a generation published.</p>
+<p>All content is staged under <code>.tmp/</code> first; only the atomic
+rename + pointer rewrite (under the per-key lock) makes it visible.</p></div>
+</dd>
+<dt id="bitrab.execution.cache.save_caches"><code class="name flex">
+<span>def <span class="ident">save_caches</span></span>(<span>job: JobConfig,<br>root: Path,<br>source_dir: Path,<br>env: Mapping[str, str],<br>succeeded: bool,<br>lock_timeout: float = 30.0) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def save_caches(
+    job: JobConfig,
+    root: Path,
+    source_dir: Path,
+    env: Mapping[str, str],
+    succeeded: bool,
+    lock_timeout: float = LOCK_TIMEOUT_SECONDS,
+) -&gt; None:
+    &#34;&#34;&#34;Save every saveable cache entry of *job* from *source_dir*.
+
+    Entries with ``policy: pull`` are restore-only and skipped.  ``when:``
+    gates the save on the job outcome:
+    - ``on_success``: save only if *succeeded*
+    - ``on_failure``: save only if the job failed
+    - ``always``: save regardless
+    &#34;&#34;&#34;
+    for cache in job.cache:
+        if cache.policy == &#34;pull&#34;:
+            continue
+        if cache.when == &#34;on_success&#34; and not succeeded:
+            continue
+        if cache.when == &#34;on_failure&#34; and succeeded:
+            continue
+        key = resolve_cache_key(cache, env, source_dir)
+        save_cache_entry(cache, key, root, source_dir, lock_timeout=lock_timeout)</code></pre>
+</details>
+<div class="desc"><p>Save every saveable cache entry of <em>job</em> from <em>source_dir</em>.</p>
+<p>Entries with <code>policy: pull</code> are restore-only and skipped.
+<code>when:</code>
+gates the save on the job outcome:
+- <code>on_success</code>: save only if <em>succeeded</em>
+- <code>on_failure</code>: save only if the job failed
+- <code>always</code>: save regardless</p></div>
+</dd>
+<dt id="bitrab.execution.cache.stage_matched_paths"><code class="name flex">
+<span>def <span class="ident">stage_matched_paths</span></span>(<span>cache: CacheConfig, source_dir: Path, staged_dir: Path) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def stage_matched_paths(cache: CacheConfig, source_dir: Path, staged_dir: Path) -&gt; int:
+    &#34;&#34;&#34;Copy paths matched by *cache.paths* from *source_dir* into *staged_dir*.
+
+    Glob semantics mirror :func:`bitrab.execution.artifacts.collect_artifacts`.
+    Returns the number of top-level matches staged.
+    &#34;&#34;&#34;
+    matched = 0
+    for pattern in cache.paths:
+        full_pattern = os.path.join(str(source_dir), pattern)
+        for abs_path in glob.glob(full_pattern, recursive=True):
+            src = Path(abs_path)
+            if not src.exists():
+                continue
+            rel_path = os.path.relpath(abs_path, str(source_dir))
+            if rel_path.startswith(&#34;..&#34;):
+                logger.warning(&#34;Cache path %r escapes the project directory; skipped.&#34;, pattern)
+                continue
+            dest = staged_dir / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.copytree(src, dest)
+            else:
+                shutil.copy2(src, dest)
+            matched += 1
+    return matched</code></pre>
+</details>
+<div class="desc"><p>Copy paths matched by <em>cache.paths</em> from <em>source_dir</em> into <em>staged_dir</em>.</p>
+<p>Glob semantics mirror :func:<code><a title="bitrab.execution.artifacts.collect_artifacts" href="artifacts.html#bitrab.execution.artifacts.collect_artifacts">collect_artifacts()</a></code>.
+Returns the number of top-level matches staged.</p></div>
+</dd>
+</dl>
+</section>
+<section>
+</section>
+</article>
+<nav id="sidebar">
+<div class="toc">
+<ul></ul>
+</div>
+<ul id="index">
+<li><h3>Super-module</h3>
+<ul>
+<li><code><a title="bitrab.execution" href="index.html">bitrab.execution</a></code></li>
+</ul>
+</li>
+<li><h3><a href="#header-functions">Functions</a></h3>
+<ul class="">
+<li><code><a title="bitrab.execution.cache.cache_root" href="#bitrab.execution.cache.cache_root">cache_root</a></code></li>
+<li><code><a title="bitrab.execution.cache.copy_tree_into" href="#bitrab.execution.cache.copy_tree_into">copy_tree_into</a></code></li>
+<li><code><a title="bitrab.execution.cache.expand_variables" href="#bitrab.execution.cache.expand_variables">expand_variables</a></code></li>
+<li><code><a title="bitrab.execution.cache.key_dir" href="#bitrab.execution.cache.key_dir">key_dir</a></code></li>
+<li><code><a title="bitrab.execution.cache.lock_path" href="#bitrab.execution.cache.lock_path">lock_path</a></code></li>
+<li><code><a title="bitrab.execution.cache.publish_generation" href="#bitrab.execution.cache.publish_generation">publish_generation</a></code></li>
+<li><code><a title="bitrab.execution.cache.read_latest_generation" href="#bitrab.execution.cache.read_latest_generation">read_latest_generation</a></code></li>
+<li><code><a title="bitrab.execution.cache.resolve_cache_key" href="#bitrab.execution.cache.resolve_cache_key">resolve_cache_key</a></code></li>
+<li><code><a title="bitrab.execution.cache.restore_cache_entry" href="#bitrab.execution.cache.restore_cache_entry">restore_cache_entry</a></code></li>
+<li><code><a title="bitrab.execution.cache.restore_caches" href="#bitrab.execution.cache.restore_caches">restore_caches</a></code></li>
+<li><code><a title="bitrab.execution.cache.sanitize_cache_key" href="#bitrab.execution.cache.sanitize_cache_key">sanitize_cache_key</a></code></li>
+<li><code><a title="bitrab.execution.cache.save_cache_entry" href="#bitrab.execution.cache.save_cache_entry">save_cache_entry</a></code></li>
+<li><code><a title="bitrab.execution.cache.save_caches" href="#bitrab.execution.cache.save_caches">save_caches</a></code></li>
+<li><code><a title="bitrab.execution.cache.stage_matched_paths" href="#bitrab.execution.cache.stage_matched_paths">stage_matched_paths</a></code></li>
+</ul>
+</li>
+</ul>
+</nav>
+</main>
+<footer id="footer">
+<p>Generated by <a href="https://pdoc3.github.io/pdoc" title="pdoc: Python API documentation generator"><cite>pdoc</cite> 0.11.6</a>.</p>
+</footer>
+</body>
+</html>

@@ -15,17 +15,20 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import heapq
 import multiprocessing as mp
 import os
 import subprocess  # nosec
 import sys
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from graphlib import CycleError, TopologicalSorter
+from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import Any
 
+from bitrab.exceptions import JobExecutionError
 from bitrab.execution.artifacts import (
     collect_artifacts,
     collect_dotenv_report,
@@ -33,8 +36,14 @@ from bitrab.execution.artifacts import (
     load_dotenv_reports,
     reset_job_outputs,
 )
+from bitrab.execution.cancellation import (
+    clear_interrupt,
+    initialize_worker,
+    request_interrupt,
+    share_interrupt_with_workers,
+)
 from bitrab.execution.fingerprint import FingerprintManager
-from bitrab.execution.job import JobExecutor, JobRuntimeContext, interrupt_requested
+from bitrab.execution.job import JobExecutor, JobRuntimeContext
 from bitrab.execution.shell import RunResult, TextWriter
 from bitrab.execution.variables import escape_references
 from bitrab.folder import ensure_bitrab_dir
@@ -42,6 +51,9 @@ from bitrab.git_worktree import can_use_worktrees, job_worktree
 from bitrab.models.pipeline import JobConfig, PipelineConfig
 from bitrab.mutation import MutationConfig, MutationSnapshot, ParallelBackendConfig, WorktreeConfig
 from bitrab.utils import sanitize_job_name
+
+# Windows cannot wait on more than 63 handles, and ProcessPoolExecutor refuses more than 61 workers.
+MAX_PROCESS_WORKERS = 61
 
 WorkerFunc = Callable[[JobConfig, JobExecutor, Path], list[RunResult]]
 
@@ -307,6 +319,8 @@ def worktree_worker(
                 collect_artifacts(job, pdir, succeeded, effective_dir=wt_path)
                 collect_dotenv_report(job, pdir, succeeded, effective_dir=wt_path)
             except OSError as exc:
+                if succeeded:
+                    raise JobExecutionError(f"Job {job.name}: could not store its artifacts: {exc}") from exc
                 print(f"⚠️ Failed to collect job outputs for {job.name}: {exc}", file=sys.stderr)
 
         return history, str(wt_path)
@@ -331,20 +345,12 @@ def organize_jobs_by_stage(pipeline: PipelineConfig) -> dict[str, list[JobConfig
 
 
 class BaseRunner:
-    """Common state and shared serial/parallel job dispatch.
+    """Common state and job dispatch for stage and DAG execution.
 
-    Both :class:`StagePipelineRunner` and :class:`DagPipelineRunner` share the
-    same fields, the same job-dir layout, and (mostly) the same per-job
-    lifecycle.  The two execution modes differ only in:
-
-    * how they decide which jobs are runnable next (stages vs. DAG ready set);
-    * whether the serial path stops on the first hard failure (stages do, DAG
-      does not — DAG fan-out tolerates failures and lets ``ts.done()`` propagate);
-    * whether mutation snapshots are taken around each job (stages do, DAG
-      currently does not).
-
-    Subclasses override :meth:`execute_pipeline` to drive the loop and call
-    :meth:`run_jobs_serial` / :meth:`run_jobs_parallel` with the right knobs.
+    The two execution modes differ only in how they decide which jobs may run next.
+    Either runs jobs one at a time in this process (:meth:`run_jobs_serial`) or hands
+    them to one pool that lives as long as the run (:meth:`start_job` and
+    :meth:`finish_jobs`).
     """
 
     def __init__(
@@ -377,6 +383,58 @@ class BaseRunner:
         self.completed_jobs: list[str] = []
         # --incremental fingerprint memoization; None when the feature is off.
         self.fingerprints = fingerprints
+        # Created when the first parallel job starts.
+        self.pool: ProcessPoolExecutor | ThreadPoolExecutor | None = None
+        self.running: dict[Future[Any], JobConfig] = {}
+        # Jobs in stages before each job's own, in pipeline order.
+        self.earlier_jobs: dict[str, list[str]] = {}
+        self.job_order: dict[str, int] = {}
+
+    def execute_pipeline(self, pipeline: PipelineConfig) -> None:
+        """Run *pipeline*, raising the first hard failure after everything has settled."""
+        clear_interrupt()
+        self.earlier_jobs = jobs_in_earlier_stages(pipeline)
+        self.job_order = {job.name: index for index, job in enumerate(pipeline.jobs)}
+        if self.fingerprints is not None:
+            self.fingerprints.prepare(pipeline)
+        try:
+            self.run_pipeline(pipeline)
+        finally:
+            # Jobs are still running only if the loop was interrupted or broke.
+            if self.running:
+                request_interrupt()
+            if self.pool is not None:
+                self.pool.shutdown(wait=True, cancel_futures=True)
+                self.pool = None
+            self.running = {}
+
+    def run_pipeline(self, pipeline: PipelineConfig) -> None:
+        """Decide what runs when.  Implemented by the execution modes."""
+        raise NotImplementedError
+
+    def artifact_sources(self, job: JobConfig) -> list[str]:
+        """Return the jobs whose outputs *job* gets when it has no ``dependencies:``.
+
+        This follows from the configuration, never from which jobs happen to have
+        finished: with ``needs:`` the needed jobs, otherwise all earlier stages.
+        """
+        wanted = (
+            set(self.earlier_jobs.get(job.name, []))
+            if job.needs is None
+            else set(job.needs) - set(job.needs_without_artifacts)
+        )
+        return sorted(wanted.intersection(self.completed_jobs), key=lambda name: self.job_order.get(name, 0))
+
+    def store_outputs(self, job: JobConfig, succeeded: bool) -> Exception | None:
+        """Save artifacts and the dotenv report.  Jobs downstream rely on them, so an error counts."""
+        if self.job_executor.dry_run:
+            return None
+        try:
+            collect_artifacts(job, self.job_executor.project_dir, succeeded)
+            collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
+        except OSError as exc:
+            return JobExecutionError(f"Job {job.name}: could not store its artifacts: {exc}")
+        return None
 
     def use_worktrees(self) -> bool:
         """Return True if we should create per-job worktrees for parallel jobs."""
@@ -432,202 +490,149 @@ class BaseRunner:
         self.completed_jobs.append(outcome.job.name)
         cb.on_job_complete(outcome)
 
-    def make_pool(self, max_workers: int) -> ProcessPoolExecutor | ThreadPoolExecutor:
-        """Create the appropriate executor pool based on backend config."""
+    def make_pool(self) -> ProcessPoolExecutor | ThreadPoolExecutor:
+        """Create the executor pool that the backend configuration asks for."""
+        max_workers = self.maximum_degree_of_parallelism
         if self.parallel_backend.backend == "thread":
             return ThreadPoolExecutor(max_workers=max_workers)
+        interrupt = self.mp_ctx.Event()
+        share_interrupt_with_workers(interrupt)
         return ProcessPoolExecutor(
-            max_workers=max_workers,
+            max_workers=min(max_workers, MAX_PROCESS_WORKERS),
             mp_context=self.mp_ctx,
+            initializer=initialize_worker,
+            initargs=(interrupt,),
         )
 
-    def run_jobs_serial(
-        self,
-        jobs: list[JobConfig],
-        *,
-        stop_on_failure: bool,
-        snapshot_mutations: bool,
-    ) -> list[JobOutcome]:
-        """Execute *jobs* one at a time in the calling process.
+    def has_free_worker(self) -> bool:
+        """Return True if another job can start right away."""
+        return len(self.running) < self.maximum_degree_of_parallelism
 
-        ``stop_on_failure``: stages stop on first hard failure; DAG batches do not.
-        ``snapshot_mutations``: stages can warn on unexpected file changes; DAG
-        skips this because DAG order isn't a fence (worktrees own isolation).
-        """
+    def settle(
+        self, job: JobConfig, error: Exception | None, history: list[RunResult], mutations: list[str]
+    ) -> JobOutcome:
+        """Turn the result of an executed job into an outcome and announce it."""
+        allowed = error is not None and is_failure_allowed(job, error)
+        outcome = JobOutcome(
+            job=job,
+            success=error is None or allowed,
+            error=error,
+            history=history,
+            allowed_failure=allowed,
+        )
+        self.completed_jobs.append(job.name)
+        self.record_fingerprint(job, error is None, mutations)
+        self.callbacks.on_job_complete(outcome)
+        return outcome
+
+    def run_job_here(self, job: JobConfig) -> JobOutcome:
+        """Execute one job in the calling thread."""
+        memoized = self.check_memoized(job)
+        if memoized is not None:
+            self.complete_memoized(memoized)
+            return memoized
+
         cb = self.callbacks
-        outcomes: list[JobOutcome] = []
+        executor = self.job_executor
+        job_dir = self.make_job_dir(job)
+        cb.on_job_start(job)
+        dotenv_vars: dict[str, str] = {}
+        if not executor.dry_run:
+            reset_job_outputs(job.name, executor.project_dir)
+            sources = self.artifact_sources(job)
+            inject_dependencies(job, executor.project_dir, sources)
+            dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
+        writer = cb.make_output_writer(job, job_dir)
+        ctx = executor.build_context(job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None)
+        ctx = cb.enrich_context(ctx)
 
-        for job in jobs:
-            memoized = self.check_memoized(job)
-            if memoized is not None:
-                self.complete_memoized(memoized)
-                outcomes.append(memoized)
-                continue
+        snap: MutationSnapshot | None = None
+        if self.mutation_config.enabled and not executor.dry_run:
+            snap = MutationSnapshot(project_dir=executor.project_dir, config=self.mutation_config)
+            snap.take()
 
-            job_dir = self.make_job_dir(job)
-            cb.on_job_start(job)
-            dotenv_vars: dict[str, str] = {}
-            if not self.job_executor.dry_run:
-                reset_job_outputs(job.name, self.job_executor.project_dir)
-                inject_dependencies(job, self.job_executor.project_dir, self.completed_jobs)
-                dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self.completed_jobs)
-            writer = cb.make_output_writer(job, job_dir)
-            ctx = self.job_executor.build_context(
-                job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None
+        history_start = len(executor.job_history)
+        error: Exception | None = None
+        try:
+            executor.execute_job(ctx=ctx)
+        except Exception as exc:
+            error = exc
+        error = self.store_outputs(job, error is None) or error
+
+        mutations: list[str] = []
+        if snap is not None:
+            mutations = snap.mutations()
+            report_mutations(job.name, mutations, writer)
+        return self.settle(job, error, executor.job_history[history_start:], mutations)
+
+    def start_job(self, job: JobConfig) -> JobOutcome | None:
+        """Hand *job* to the pool.  Returns an outcome only if it did not need to run."""
+        memoized = self.check_memoized(job)
+        if memoized is not None:
+            self.complete_memoized(memoized)
+            return memoized
+
+        if self.pool is None:
+            self.pool = self.make_pool()
+        cb = self.callbacks
+        job_dir = self.make_job_dir(job)
+        cb.on_job_start(job)
+        extra = cb.make_worker_args(job, job_dir)
+        worker = cb.get_worker_func() or default_worker
+        # Its own history: threads would otherwise append to one shared list, and
+        # processes would be sent the output of every job so far.
+        executor = copy.copy(self.job_executor)
+        executor.job_history = []
+
+        prepared = job
+        sources: list[str] = []
+        if not executor.dry_run:
+            reset_job_outputs(job.name, executor.project_dir)
+            sources = self.artifact_sources(job)
+        future: Future[Any]
+        if self.use_worktrees():
+            # worktree_worker injects and collects inside the isolated checkout.
+            root = self.worktree_config.root
+            future = self.pool.submit(
+                worktree_worker,
+                job,
+                executor,
+                job_dir,
+                inner_worker=worker,
+                project_dir=str(executor.project_dir),
+                worktree_root=str(root) if root is not None else None,
+                completed_jobs=sources,
+                **extra,
             )
-            ctx = cb.enrich_context(ctx)
-            succeeded = False
-
-            snap: MutationSnapshot | None = None
-            if snapshot_mutations and self.mutation_config.enabled and not self.job_executor.dry_run:
-                snap = MutationSnapshot(
-                    project_dir=self.job_executor.project_dir,
-                    config=self.mutation_config,
-                )
-                snap.take()
-
-            try:
-                self.job_executor.execute_job(ctx=ctx)
-                succeeded = True
-                outcome = JobOutcome(job=job, success=True, history=list(self.job_executor.job_history))
-            except Exception as exc:
-                allowed = is_failure_allowed(job, exc)
-                outcome = JobOutcome(
-                    job=job,
-                    success=allowed,
-                    error=exc,
-                    history=list(self.job_executor.job_history),
-                    allowed_failure=allowed,
-                )
-            finally:
-                if not self.job_executor.dry_run:
-                    collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                    collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                self.completed_jobs.append(job.name)
-
-            mutations: list[str] = []
-            if snap is not None:
-                mutations = snap.mutations()
-                report_mutations(job.name, mutations, writer)
-
-            self.record_fingerprint(job, succeeded, mutations)
-
-            outcomes.append(outcome)
-            cb.on_job_complete(outcome)
-
-            if stop_on_failure and not outcome.success:
-                break  # stop stage on first hard failure
-
-        return outcomes
-
-    def run_jobs_parallel(
-        self,
-        jobs: list[JobConfig],
-        *,
-        pool_size: int,
-    ) -> list[JobOutcome]:
-        """Execute *jobs* across processes/threads using the configured pool."""
-        cb = self.callbacks
-
-        wf = cb.get_worker_func()
-        inner_worker: WorkerFunc = wf if wf is not None else default_worker
-        use_worktrees = self.use_worktrees()
-
-        with self.make_pool(pool_size) as pool:
-            try:
-                return self.dispatch_parallel(pool, jobs, inner_worker, use_worktrees)
-            except KeyboardInterrupt:
-                interrupt_requested.set()
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
-
-    def dispatch_parallel(
-        self,
-        pool: ProcessPoolExecutor | ThreadPoolExecutor,
-        jobs: list[JobConfig],
-        inner_worker: WorkerFunc,
-        use_worktrees: bool,
-    ) -> list[JobOutcome]:
-        """Submit *jobs* to *pool* and process their results as they finish."""
-        cb = self.callbacks
-        outcomes: list[JobOutcome] = []
-        futures: dict[Any, JobConfig] = {}
-        for configured_job in jobs:
-            job = configured_job
-            memoized = self.check_memoized(job)
-            if memoized is not None:
-                self.complete_memoized(memoized)
-                outcomes.append(memoized)
-                continue
-
-            job_dir = self.make_job_dir(job)
-            cb.on_job_start(job)
-            if not self.job_executor.dry_run:
-                reset_job_outputs(job.name, self.job_executor.project_dir)
-            if not self.job_executor.dry_run and not use_worktrees:
-                # Outside worktree mode, inject/collect bracket the outer
-                # pool.submit.  Under worktrees, worktree_worker handles
-                # both inside the isolated checkout.
-                inject_dependencies(job, self.job_executor.project_dir, self.completed_jobs)
-                # Bake upstream dotenv-report variables into this job's variables
-                # so they survive the process boundary.  Job-level variables win
-                # (they are already in job.variables and override dotenv).
-                dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self.completed_jobs)
+        else:
+            if not executor.dry_run:
+                inject_dependencies(job, executor.project_dir, sources)
+                # Baked into the job so that they survive the process boundary.
+                dotenv_vars = load_dotenv_reports(job, executor.project_dir, sources)
                 if dotenv_vars:
-                    job = with_dotenv_variables(job, dotenv_vars)
-            extra = cb.make_worker_args(job, job_dir)
+                    prepared = with_dotenv_variables(job, dotenv_vars)
+            future = self.pool.submit(worker, prepared, executor, job_dir, **extra)
+        self.running[future] = job
+        return None
 
-            if use_worktrees:
-                fut: Future[Any] = pool.submit(
-                    worktree_worker,
-                    job,
-                    self.job_executor,
-                    job_dir,
-                    inner_worker=inner_worker,
-                    project_dir=str(self.job_executor.project_dir),
-                    worktree_root=(str(self.worktree_config.root) if self.worktree_config.root is not None else None),
-                    completed_jobs=list(self.completed_jobs),
-                    **extra,
-                )
-            else:
-                fut = pool.submit(inner_worker, job, self.job_executor, job_dir, **extra)
-            futures[fut] = job
-
-        # Poll while futures are running (allows TUI queue draining etc.)
-        pending = set(futures.keys())
-        while pending:
-            cb.poll_during_parallel(futures)
-            done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-            if not done:
-                continue
-            for fut in done:
-                job = futures[fut]
-                succeeded = True
-                try:
-                    result = fut.result()
-                    history: list[RunResult] = result[0] if use_worktrees else result
-                    self.job_executor.job_history.extend(history)
-                    outcome = JobOutcome(job=job, success=True, history=history)
-                except Exception as exc:
-                    succeeded = False
-                    allowed = is_failure_allowed(job, exc)
-                    outcome = JobOutcome(
-                        job=job,
-                        success=allowed,
-                        error=exc,
-                        allowed_failure=allowed,
-                    )
-                if not self.job_executor.dry_run and not use_worktrees:
-                    # Under worktrees the worker already collected before tearing
-                    # the worktree down, including the failure path.
-                    collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                    collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                self.record_fingerprint(job, succeeded)
-                self.completed_jobs.append(job.name)
-
-                outcomes.append(outcome)
-                cb.on_job_complete(outcome)
-
+    def finish_jobs(self) -> list[JobOutcome]:
+        """Wait briefly for running jobs and settle those that are done."""
+        self.callbacks.poll_during_parallel(self.running)
+        done, _pending = wait(self.running, timeout=0.05, return_when=FIRST_COMPLETED)
+        outcomes: list[JobOutcome] = []
+        for future in done:
+            job = self.running.pop(future)
+            history: list[RunResult] = []
+            error: Exception | None = None
+            try:
+                result = future.result()
+                history = result[0] if self.use_worktrees() else result
+            except Exception as exc:
+                error = exc
+            if not self.use_worktrees():
+                error = self.store_outputs(job, error is None) or error
+            self.job_executor.job_history.extend(history)
+            outcomes.append(self.settle(job, error, history, []))
         return outcomes
 
 
@@ -640,29 +645,24 @@ class StagePipelineRunner(BaseRunner):
     """
 
     def execute_pipeline(self, pipeline: PipelineConfig) -> None:
-        """Run all stages sequentially; jobs within a stage run in parallel.
-
-        If any job declares ``needs:``, automatically switches to DAG execution
-        via :class:`DagPipelineRunner`.
-        """
-        if has_dag_jobs(pipeline):
-            dag_runner = DagPipelineRunner(
-                job_executor=self.job_executor,
-                callbacks=self.callbacks,
-                maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-                mp_ctx=self.mp_ctx,
-                mutation_config=self.mutation_config,
-                parallel_backend=self.parallel_backend,
-                worktree_config=self.worktree_config,
-                fingerprints=self.fingerprints,
-            )
-            dag_runner.execute_pipeline(pipeline)
+        """Run all stages in order, or switch to :class:`DagPipelineRunner` if any job has ``needs:``."""
+        if not has_dag_jobs(pipeline):
+            super().execute_pipeline(pipeline)
             return
+        DagPipelineRunner(
+            job_executor=self.job_executor,
+            callbacks=self.callbacks,
+            maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
+            mp_ctx=self.mp_ctx,
+            mutation_config=self.mutation_config,
+            parallel_backend=self.parallel_backend,
+            worktree_config=self.worktree_config,
+            fingerprints=self.fingerprints,
+        ).execute_pipeline(pipeline)
 
-        interrupt_requested.clear()
+    def run_pipeline(self, pipeline: PipelineConfig) -> None:
+        """Run stages one after another; jobs within a stage run in parallel."""
         cb = self.callbacks
-        if self.fingerprints is not None:
-            self.fingerprints.prepare(pipeline)
         cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
 
         jobs_by_stage = organize_jobs_by_stage(pipeline)
@@ -718,9 +718,27 @@ class StagePipelineRunner(BaseRunner):
 
     def run_stage(self, stage_jobs: list[JobConfig]) -> list[JobOutcome]:
         """Execute all jobs in a single stage, serial or parallel."""
+        outcomes: list[JobOutcome] = []
         if self.maximum_degree_of_parallelism == 1 or len(stage_jobs) == 1:
-            return self.run_jobs_serial(stage_jobs, stop_on_failure=True, snapshot_mutations=True)
-        return self.run_jobs_parallel(stage_jobs, pool_size=self.maximum_degree_of_parallelism)
+            for job in stage_jobs:
+                if self.callbacks.is_cancelled():
+                    break
+                outcomes.append(self.run_job_here(job))
+                if not outcomes[-1].success:
+                    break  # stop stage on first hard failure
+            return outcomes
+
+        waiting = deque(stage_jobs)
+        while waiting or self.running:
+            if self.callbacks.is_cancelled():
+                waiting.clear()
+            while waiting and self.has_free_worker():
+                outcome = self.start_job(waiting.popleft())
+                if outcome is not None:
+                    outcomes.append(outcome)
+            if self.running:
+                outcomes.extend(self.finish_jobs())
+        return outcomes
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +748,7 @@ class StagePipelineRunner(BaseRunner):
 
 def has_dag_jobs(pipeline: PipelineConfig) -> bool:
     """Return True if any job in the pipeline declares ``needs:``."""
-    return any(job.needs for job in pipeline.jobs)
+    return any(job.needs is not None for job in pipeline.jobs)
 
 
 def jobs_in_earlier_stages(pipeline: PipelineConfig) -> dict[str, list[str]]:
@@ -753,10 +771,10 @@ def dag_job_is_runnable(job: JobConfig, earlier: list[str], failed: set[str], bl
     """
     if job.when == "always":
         return True
-    upstream_failed = any(name in failed for name in (job.needs or earlier))
+    upstream_failed = any(name in failed for name in (earlier if job.needs is None else job.needs))
     if job.when == "on_failure":
         return upstream_failed
-    return not upstream_failed and not any(name in blocked for name in job.needs)
+    return not upstream_failed and not any(name in blocked for name in job.needs or [])
 
 
 def build_dag(pipeline: PipelineConfig) -> TopologicalSorter[str]:
@@ -774,7 +792,7 @@ def build_dag(pipeline: PipelineConfig) -> TopologicalSorter[str]:
     for stage in pipeline.stages:
         stage_jobs = jobs_by_stage.get(stage, [])
         for job in stage_jobs:
-            if job.needs:
+            if job.needs is not None:
                 # Explicit DAG dependencies — ignore stage ordering
                 ts.add(job.name, *job.needs)
             else:
@@ -806,117 +824,115 @@ def report_mutations(job_name: str, changed: list[str], writer: Any) -> None:
         printer("   If these are intentional, add the pattern(s) to [tool.bitrab.mutation] whitelist in pyproject.toml")
 
 
-class DagPipelineRunner(BaseRunner):
-    """Execute a pipeline using DAG scheduling based on ``needs:`` dependencies.
+class StageProgress:
+    """Derives stage callbacks for a DAG, where several stages can be active at once.
 
-    Jobs become ready as soon as their dependencies complete, potentially
-    ignoring stage boundaries.  Uses :class:`PipelineCallbacks` for the same
-    customisation hooks as :class:`StagePipelineRunner`.
+    A stage starts with its first job and completes when its last job has settled.
     """
 
-    def execute_pipeline(self, pipeline: PipelineConfig) -> None:
+    def __init__(self, pipeline: PipelineConfig, callbacks: PipelineCallbacks) -> None:
+        self.callbacks = callbacks
+        self.jobs = organize_jobs_by_stage(pipeline)
+        self.unsettled = {stage: {job.name for job in jobs} for stage, jobs in self.jobs.items()}
+        self.started: set[str] = set()
+        self.outcomes: dict[str, list[JobOutcome]] = {stage: [] for stage in self.jobs}
+
+    def starting(self, job: JobConfig) -> None:
+        """Note that *job* is about to run."""
+        if job.stage not in self.started:
+            self.started.add(job.stage)
+            due = [other for other in self.jobs[job.stage] if other.when not in {"never", "manual"}]
+            self.callbacks.on_stage_start(job.stage, due)
+
+    def settled(self, job: JobConfig, outcome: JobOutcome | None = None) -> None:
+        """Note that *job* finished with *outcome*, or will not run."""
+        self.unsettled[job.stage].discard(job.name)
+        if outcome is not None:
+            self.outcomes[job.stage].append(outcome)
+        if self.unsettled[job.stage]:
+            return
+        if job.stage in self.started:
+            self.callbacks.on_stage_complete(job.stage, self.outcomes[job.stage])
+        else:
+            self.callbacks.on_stage_skip(job.stage)
+
+
+class DagPipelineRunner(BaseRunner):
+    """Execute a pipeline based on ``needs:`` dependencies.
+
+    Each job starts as soon as its own dependencies have settled and a worker is
+    free.  Jobs that become ready together start in pipeline order.
+    """
+
+    def run_pipeline(self, pipeline: PipelineConfig) -> None:
         """Run all jobs respecting DAG dependencies."""
-        interrupt_requested.clear()
         cb = self.callbacks
-        if self.fingerprints is not None:
-            self.fingerprints.prepare(pipeline)
         cb.on_pipeline_start(pipeline, self.maximum_degree_of_parallelism)
-
-        # Build the DAG (raises CycleError if cyclic)
-        ts = build_dag(pipeline)
-        ts.prepare()
-
-        # Index jobs by name for fast lookup
-        job_map: dict[str, JobConfig] = {j.name: j for j in pipeline.jobs}
-        all_outcomes: list[JobOutcome] = []
-        success = True
-        first_error: BaseException | None = None
-        failed_jobs: set[str] = set()  # jobs that hard-failed
-        blocked_jobs: set[str] = set()  # jobs that were due but never ran
-        earlier_jobs = jobs_in_earlier_stages(pipeline)
+        jobs = {job.name: job for job in pipeline.jobs}
+        progress = StageProgress(pipeline, cb)
+        failed: set[str] = set()
+        blocked: set[str] = set()  # jobs that were due but never ran
+        ready: list[tuple[int, str]] = []
         has_manual_skipped = False
+        first_error: BaseException | None = None
+        success = False
 
         try:
-            while ts.is_active():
-                if cb.is_cancelled():
-                    cb.on_cancelled()
-                    success = False
-                    return
+            sorter = build_dag(pipeline)
+            sorter.prepare()  # raises CycleError
 
-                ready_names = ts.get_ready()
-                if not ready_names:
-                    break
-
-                # Filter by when-condition
-                ready_jobs = []
-                for name in ready_names:
-                    job = job_map.get(name)
-                    if job is None:
-                        # Dependency named a job that doesn't exist — mark done and skip
-                        ts.done(name)
-                        continue
-                    if job.when == "never":
-                        # Excluded by rules: not part of this pipeline, so nothing waits for it.
-                        ts.done(name)
+            while sorter.is_active():
+                # Jobs that will not run settle at once and may release others.
+                names = sorter.get_ready()
+                for name in names:
+                    job = jobs.get(name)
+                    if job is None:  # needs a job that is not in this pipeline
+                        sorter.done(name)
                         continue
                     if job.when == "manual":
                         has_manual_skipped = True
                         report_manual_skip(job)
-                        runnable = False
-                    else:
-                        runnable = dag_job_is_runnable(job, earlier_jobs[name], failed_jobs, blocked_jobs)
-                    if not runnable:
-                        blocked_jobs.add(name)
-                        ts.done(name)
+                    elif job.when != "never" and dag_job_is_runnable(job, self.earlier_jobs[name], failed, blocked):
+                        heapq.heappush(ready, (self.job_order[name], name))
                         continue
-                    ready_jobs.append(job)
-
-                if not ready_jobs:
+                    if job.when != "never":  # excluded by rules: nothing waits for it
+                        blocked.add(name)
+                    progress.settled(job)
+                    sorter.done(name)
+                if names and sorter.is_active():
                     continue
 
-                # Notify stage start (use first job's stage as label)
-                stages_in_batch = sorted({j.stage for j in ready_jobs})
-                for stage in stages_in_batch:
-                    stage_jobs = [j for j in ready_jobs if j.stage == stage]
-                    cb.on_stage_start(stage, stage_jobs)
+                outcomes: list[JobOutcome] = []
+                cancelled = cb.is_cancelled()
+                hold = cancelled or (self.parallel_backend.dag_batches and bool(self.running))
+                while ready and not hold and self.has_free_worker():
+                    job = jobs[heapq.heappop(ready)[1]]
+                    progress.starting(job)
+                    if self.maximum_degree_of_parallelism == 1:
+                        outcomes.append(self.run_job_here(job))
+                        break
+                    outcome = self.start_job(job)
+                    if outcome is not None:
+                        outcomes.append(outcome)
+                if self.running:
+                    outcomes.extend(self.finish_jobs())
+                elif cancelled:
+                    break
 
-                # Execute ready jobs
-                outcomes = self.run_batch(ready_jobs)
-                all_outcomes.extend(outcomes)
-
-                # Notify stage completion
-                for stage in stages_in_batch:
-                    stage_outcomes = [o for o in outcomes if o.job.stage == stage]
-                    cb.on_stage_complete(stage, stage_outcomes)
-
-                # Process outcomes
                 for outcome in outcomes:
-                    ts.done(outcome.job.name)
                     if not outcome.success:
-                        failed_jobs.add(outcome.job.name)
-                        success = False
-                        if first_error is None:
-                            first_error = outcome.error
+                        failed.add(outcome.job.name)
+                        first_error = first_error or outcome.error
+                    progress.settled(outcome.job, outcome)
+                    sorter.done(outcome.job.name)
 
             if cb.is_cancelled():
                 cb.on_cancelled()
-                success = False
-
+            elif first_error is None:
+                success = True
             if first_error is not None:
                 raise first_error
-        except CycleError:
-            success = False
-            raise
-        except BaseException:
-            success = False
-            raise
         finally:
             if has_manual_skipped and success:
                 cb.on_pipeline_awaiting_manual()
             cb.on_pipeline_complete(success)
-
-    def run_batch(self, jobs: list[JobConfig]) -> list[JobOutcome]:
-        """Execute a batch of ready jobs, serial or parallel."""
-        if self.maximum_degree_of_parallelism == 1 or len(jobs) == 1:
-            return self.run_jobs_serial(jobs, stop_on_failure=False, snapshot_mutations=True)
-        return self.run_jobs_parallel(jobs, pool_size=min(self.maximum_degree_of_parallelism, len(jobs)))

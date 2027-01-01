@@ -70,13 +70,15 @@ el.replaceWith(d);
     return sorted(yaml_files)</code></pre>
 </details>
 <div class="desc"><p>Recursively find all YAML files in the given directory.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>directory</code></strong></dt>
 <dd>Directory to search for YAML files.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>List of Path objects for YAML files.</p></div>
+<p>Returns
+-----=
+List of Path objects for YAML files.</p></div>
 </dd>
 <dt id="bitrab.config.schema.print_validation_summary"><code class="name flex">
 <span>def <span class="ident">print_validation_summary</span></span>(<span>results: list[ValidationResult]) ‑> None</span>
@@ -113,8 +115,9 @@ el.replaceWith(d);
         print(f&#34;\n{Colors.OKGREEN}{Colors.BOLD}✓ All files are valid!{Colors.ENDC}&#34;)</code></pre>
 </details>
 <div class="desc"><p>Print a colored summary of validation results.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>results</code></strong></dt>
 <dd>List of validation results.</dd>
 </dl></div>
@@ -177,7 +180,7 @@ el.replaceWith(d);
             validator.get_schema()
 
             # Parallel processing for larger number of files
-            max_workers = parallelism if parallelism else os.cpu_count()
+            max_workers = parallelism or os.cpu_count()
             print(f&#34;{Colors.OKBLUE}Using parallel processing with {max_workers} workers{Colors.ENDC}&#34;)
 
             results = []
@@ -201,7 +204,7 @@ el.replaceWith(d);
                         print(f&#34;{Colors.FAIL}✗ {yaml_file} - Exception: {e}{Colors.ENDC}&#34;)
                         results.append(
                             ValidationResult(
-                                file_path=yaml_file, is_valid=False, errors=[f&#34;Processing exception: {str(e)}&#34;]
+                                file_path=yaml_file, is_valid=False, errors=[f&#34;Processing exception: {e!s}&#34;]
                             )
                         )
 
@@ -224,8 +227,9 @@ el.replaceWith(d);
         raise</code></pre>
 </details>
 <div class="desc"><p>Orchestrate the validation of all YAML files in input directory.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>input_dir</code></strong></dt>
 <dd>Directory containing YAML files to validate.</dd>
 <dt><strong><code>_output_path</code></strong></dt>
@@ -233,8 +237,9 @@ el.replaceWith(d);
 <dt><strong><code>parallelism</code></strong></dt>
 <dd>Number of parallel processes (None for auto-detect).</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>Exit code (0 for success, 1 for validation failures, 2 for errors).</p></div>
+<p>Returns
+-----=
+Exit code (0 for success, 1 for validation failures, 2 for errors).</p></div>
 </dd>
 <dt id="bitrab.config.schema.validate_single_file"><code class="name flex">
 <span>def <span class="ident">validate_single_file</span></span>(<span>file_path: Path) ‑> <a title="bitrab.config.validate_pipeline.ValidationResult" href="validate_pipeline.html#bitrab.config.validate_pipeline.ValidationResult">ValidationResult</a></span>
@@ -266,16 +271,18 @@ el.replaceWith(d);
         is_valid, errors = validate_gitlab_ci_yaml(yaml_content)
         return ValidationResult(file_path=file_path, is_valid=is_valid, errors=errors)
     except Exception as e:
-        return ValidationResult(file_path=file_path, is_valid=False, errors=[f&#34;Failed to read file: {str(e)}&#34;])</code></pre>
+        return ValidationResult(file_path=file_path, is_valid=False, errors=[f&#34;Failed to read file: {e!s}&#34;])</code></pre>
 </details>
 <div class="desc"><p>Validate a single YAML file.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>file_path</code></strong></dt>
 <dd>Path to the YAML file to validate.</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>ValidationResult containing the validation outcome.</p></div>
+<p>Returns
+-----=
+ValidationResult containing the validation outcome.</p></div>
 </dd>
 <dt id="bitrab.config.schema.write_results_to_output"><code class="name flex">
 <span>def <span class="ident">write_results_to_output</span></span>(<span>results: list[ValidationResult], output_path: Path) ‑> None</span>
@@ -311,8 +318,9 @@ el.replaceWith(d);
         f.write(json_dumps(output_data))</code></pre>
 </details>
 <div class="desc"><p>Write validation results to output file in JSON format.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>results</code></strong></dt>
 <dd>List of validation results.</dd>
 <dt><strong><code>output_path</code></strong></dt>

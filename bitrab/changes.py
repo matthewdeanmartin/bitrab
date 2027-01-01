@@ -207,7 +207,7 @@ def select_changed_jobs(pipeline: PipelineConfig, change_set: ChangeSet) -> set[
 
     dependents: dict[str, set[str]] = {}
     for job in pipeline.jobs:
-        for needed in job.needs:
+        for needed in job.needs or []:
             dependents.setdefault(needed, set()).add(job.name)
 
     pending = list(selected)

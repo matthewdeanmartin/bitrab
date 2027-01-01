@@ -3,24 +3,21 @@ from __future__ import annotations
 import os
 import signal
 import subprocess  # nosec
-import threading
 import time
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from bitrab.console import safe_print
-from bitrab.exceptions import BitrabError, JobExecutionError, JobTimeoutError
+from bitrab.exceptions import BitrabError, JobCancelledError, JobExecutionError, JobTimeoutError
 from bitrab.execution.cache import cache_root, restore_caches, save_caches
+from bitrab.execution.cancellation import is_interrupted
 from bitrab.execution.shell import RunResult, TextWriter, run_bash
 from bitrab.execution.variables import VariableManager
 from bitrab.models.pipeline import JobConfig
 from bitrab.utils import sanitize_job_name
 from bitrab.utils.filelock import FileLock, FileLockTimeout
-
-# Set when the user presses Ctrl-C.  Worker threads never receive KeyboardInterrupt;
-# they only see their shell die, which must not be mistaken for a retryable failure.
-interrupt_requested = threading.Event()
 
 # How a shell killed by Ctrl-C reports itself: POSIX signal, shell convention, Windows.
 INTERRUPT_EXIT_CODES = frozenset({-int(signal.SIGINT), 128 + int(signal.SIGINT), 0xC000013A})
@@ -28,9 +25,13 @@ INTERRUPT_EXIT_CODES = frozenset({-int(signal.SIGINT), 128 + int(signal.SIGINT),
 
 def was_interrupted(exc: BaseException | None) -> bool:
     """Return True if a failed attempt was caused by Ctrl-C."""
-    if interrupt_requested.is_set():
+    if is_interrupted():
         return True
     return isinstance(exc, subprocess.CalledProcessError) and exc.returncode in INTERRUPT_EXIT_CODES
+
+
+# GitLab Runner's default limit for after_script, which is separate from the job's own.
+AFTER_SCRIPT_TIMEOUT_SECONDS = 5 * 60.0
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,9 @@ class JobExecutor:
         # already there — and could hit ETXTBSY when overwriting a running
         # interpreter.  scope_executor_to_worktree() flips this to True.
         self.in_worktree: bool = False
+        # Names of jobs the user asked to stop.  With the process backend this is a
+        # multiprocessing proxy, so that a request reaches jobs in worker processes.
+        self.cancelled_jobs: MutableMapping[str, bool] = {}
 
     # ---- retry helpers ----
 
@@ -253,76 +257,33 @@ class JobExecutor:
             restore_caches(job, self.cache_store_dir, execution_dir, env)
 
         max_attempts = 1 + max(0, int(job.retry_max))
-        attempt = 0
-        last_exc: BaseException | None = None
-
-        # env-configured timing controls
         base_delay = self.env_delay_seconds()
         strategy = self.env_strategy()
         skip_sleep = os.getenv("BITRAB_RETRY_NO_SLEEP") == "1"
 
+        error: Exception | None = None
+        attempt = 0
         while attempt < max_attempts:
             attempt += 1
             if max_attempts > 1:
                 job_print(f"  🔁 Attempt {attempt}/{max_attempts}")
 
-            interrupted = False
-            try:
-                # One shell for both, so exports, cd and activated virtualenvs carry over.
-                if job.before_script or job.script:
-                    self.execute_scripts(
-                        job.script,
-                        env,
-                        execution_dir,
-                        output_writer=output_writer,
-                        deadline=deadline,
-                        before_script=job.before_script,
-                    )
-
-                job_print(f"✅ Job {job.name} completed successfully")
-                if use_cache:
-                    job_print("  📦 Saving cache...")
-                    save_caches(job, self.cache_store_dir, execution_dir, env, succeeded=True)
-                return
-
-            except JobTimeoutError:
-                job_print(f"  ⏱️ Job {job.name} timed out after {job_timeout}s")
-                if use_cache:
-                    save_caches(job, self.cache_store_dir, execution_dir, env, succeeded=False)
-                raise
-            except subprocess.CalledProcessError as e:
-                last_exc = e
-                job_print(f"  ❗ Job step failed with exit code {e.returncode}")
-            except KeyboardInterrupt:
-                interrupted = True
-                raise
-            except Exception as e:
-                last_exc = e
-                job_print(f"  ❗ Job step raised an exception: {e!r}")
-            finally:
-                if job.after_script and not interrupted:
-                    job_print("  📋 Running after_script...")
-                    try:
-                        self.execute_scripts(
-                            job.after_script, env, execution_dir, output_writer=output_writer, deadline=deadline
-                        )
-                    except subprocess.CalledProcessError as e2:
-                        last_exc = last_exc or e2
-                        job_print(f"  ❗ after_script failed with exit code {e2.returncode}")
-
-            # failed attempt
-            if attempt >= max_attempts:
+            error = self.run_attempt(ctx, env, deadline)
+            if isinstance(error, JobCancelledError):
+                job_print("  🛑 Cancelled")
+                break
+            self.run_after_script(ctx, env, succeeded=error is None)
+            if error is None or isinstance(error, JobTimeoutError) or attempt >= max_attempts:
                 break
 
-            if was_interrupted(last_exc):
+            if was_interrupted(error):
                 job_print("  🛑 Interrupted; will not retry.")
                 break
-
             # honor exit_codes restriction first; then when
-            if not self.should_retry_exit_codes(job.retry_exit_codes, last_exc or Exception("unknown failure")):
+            if not self.should_retry_exit_codes(job.retry_exit_codes, error):
                 job_print("  ↩️  Retry blocked by exit_codes; will not retry.")
                 break
-            if not self.should_retry_when(job.retry_when, last_exc or Exception("unknown failure")):
+            if not self.should_retry_when(job.retry_when, error):
                 job_print("  ↩️  Retry conditions not met (when); will not retry.")
                 break
 
@@ -333,14 +294,68 @@ class JobExecutor:
 
             job_print("  🔄 Retrying job...")
 
-        # out of attempts
-        if use_cache:
-            save_caches(job, self.cache_store_dir, execution_dir, env, succeeded=False)
-        if isinstance(last_exc, subprocess.CalledProcessError):
-            raise JobExecutionError(
-                f"Job {job.name} failed after {attempt} attempt(s) with exit code {last_exc.returncode}"
-            ) from last_exc
-        raise JobExecutionError(f"Job {job.name} failed after {attempt} attempt(s).") from last_exc
+        if use_cache and not isinstance(error, JobCancelledError):
+            job_print("  📦 Saving cache...")
+            save_caches(job, self.cache_store_dir, execution_dir, env, succeeded=error is None)
+        if error is None:
+            return
+        if isinstance(error, (JobTimeoutError, JobCancelledError)):
+            raise error
+        detail = (
+            f" with exit code {error.returncode}" if isinstance(error, subprocess.CalledProcessError) else f": {error}"
+        )
+        raise JobExecutionError(f"Job {job.name} failed after {attempt} attempt(s){detail}") from error
+
+    def run_attempt(self, ctx: JobRuntimeContext, env: dict[str, str], deadline: float | None) -> Exception | None:
+        """Run ``before_script`` and ``script`` once; return what went wrong, if anything."""
+        job = ctx.job
+        job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+        try:
+            # One shell for both, so exports, cd and activated virtualenvs carry over.
+            if job.before_script or job.script:
+                self.execute_scripts(
+                    job.script,
+                    env,
+                    ctx.project_dir,
+                    output_writer=ctx.output_writer,
+                    deadline=deadline,
+                    before_script=job.before_script,
+                    job_name=job.name,
+                )
+        except JobCancelledError as exc:
+            return exc
+        except JobTimeoutError as exc:
+            job_print(f"  ⏱️ Job {job.name} timed out after {ctx.timeout}s")
+            return exc
+        except subprocess.CalledProcessError as exc:
+            job_print(f"  ❗ Job step failed with exit code {exc.returncode}")
+            return exc
+        except Exception as exc:
+            job_print(f"  ❗ Job step raised an exception: {exc!r}")
+            return exc
+        job_print(f"✅ Job {job.name} completed successfully")
+        return None
+
+    def run_after_script(self, ctx: JobRuntimeContext, env: dict[str, str], succeeded: bool) -> None:
+        """Run ``after_script`` in its own shell.  Whatever happens here, the job's result stands."""
+        job = ctx.job
+        if not job.after_script or is_interrupted():
+            return
+        job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+        job_print("  📋 Running after_script...")
+        try:
+            self.execute_scripts(
+                job.after_script,
+                {**env, "CI_JOB_STATUS": "success" if succeeded else "failed"},
+                ctx.project_dir,
+                output_writer=ctx.output_writer,
+                deadline=time.monotonic() + AFTER_SCRIPT_TIMEOUT_SECONDS,
+                job_name=job.name,
+            )
+        except subprocess.CalledProcessError as exc:
+            job_print(f"  ⚠️ after_script failed with exit code {exc.returncode}; the job's result is unchanged")
+        except Exception as exc:
+            job_print(f"  ⚠️ after_script failed: {exc}; the job's result is unchanged")
 
     def execute_scripts(
         self,
@@ -350,6 +365,7 @@ class JobExecutor:
         output_writer: TextWriter | None = None,
         deadline: float | None = None,
         before_script: list[str] | None = None,
+        job_name: str = "",
     ) -> None:
         """
         Execute a list of script commands in one shell.
@@ -357,6 +373,7 @@ class JobExecutor:
         Args:
             scripts: The list of scripts to execute.
             before_script: Commands to run first, in the same shell.
+            job_name: Name under which the user can cancel these scripts.
             env: The environment variables for the scripts.
             cwd: Optional working directory.
             output_writer: Optional file-like object to direct all output into.
@@ -403,6 +420,7 @@ class JobExecutor:
                 stdout_target=output_writer,
                 stderr_target=output_writer,
                 timeout=remaining,
+                cancelled=lambda: is_interrupted() or job_name in self.cancelled_jobs,
             )
         self.job_history.append(result)
 

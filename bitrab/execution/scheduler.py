@@ -26,7 +26,7 @@ class StreamingCallbacks(PipelineCallbacks):
         else:
             safe_print("🚀 Starting GitLab CI pipeline execution")
         safe_print(f"📋 Stages: {', '.join(pipeline.stages)}")
-        safe_print(f"🧠 Parallel workers per stage: {max_workers}")
+        safe_print(f"🧠 Parallel workers: {max_workers}")
 
     def on_pipeline_complete(self, success: bool) -> None:
         if success:
@@ -34,7 +34,7 @@ class StreamingCallbacks(PipelineCallbacks):
 
     def on_stage_start(self, stage: str, jobs: list[JobConfig]) -> None:
         verb = "Previewing" if self.dry_run else "Executing"
-        safe_print(f"\n🎯 {verb} stage in parallel: {stage} ({len(jobs)} job(s))")
+        safe_print(f"\n🎯 {verb} stage: {stage} ({len(jobs)} job(s))")
 
     def on_stage_skip(self, stage: str) -> None:
         safe_print(f"⏭️  Skipping empty stage: {stage}")
@@ -55,7 +55,7 @@ class StreamingCallbacks(PipelineCallbacks):
     def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -> None:
         failures = [o for o in outcomes if not o.success]
         if failures:
-            safe_print("\n🛑 Stopping pipeline due to failures in stage:", stage)
+            safe_print("\n🛑 Failures in stage:", stage)
 
 
 class StageOrchestrator:
@@ -89,6 +89,7 @@ class StageOrchestrator:
 
     def execute_pipeline(self, pipeline: PipelineConfig) -> None:
         """Execute all jobs in the pipeline, organized by stages."""
-        self.runner.execute_pipeline(pipeline)
-        summary = self.event_collector.summary()
-        safe_print(summary.format_text())
+        try:
+            self.runner.execute_pipeline(pipeline)
+        finally:
+            safe_print(self.event_collector.summary().format_text())

@@ -93,6 +93,28 @@ el.replaceWith(d);
 <li><a title="bitrab.exceptions.JobExecutionError" href="#bitrab.exceptions.JobExecutionError">JobExecutionError</a></li>
 </ul>
 </dd>
+<dt id="bitrab.exceptions.JobCancelledError"><code class="flex name class">
+<span>class <span class="ident">JobCancelledError</span></span>
+<span>(</span><span>*args, **kwargs)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class JobCancelledError(JobExecutionError):
+    &#34;&#34;&#34;Raised when a job is stopped on request, by Ctrl-C or from the TUI.&#34;&#34;&#34;</code></pre>
+</details>
+<div class="desc"><p>Raised when a job is stopped on request, by Ctrl-C or from the TUI.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.exceptions.JobExecutionError" href="#bitrab.exceptions.JobExecutionError">JobExecutionError</a></li>
+<li><a title="bitrab.exceptions.GitlabRunnerError" href="#bitrab.exceptions.GitlabRunnerError">GitlabRunnerError</a></li>
+<li><a title="bitrab.exceptions.BitrabError" href="#bitrab.exceptions.BitrabError">BitrabError</a></li>
+<li>builtins.Exception</li>
+<li>builtins.BaseException</li>
+</ul>
+</dd>
 <dt id="bitrab.exceptions.JobExecutionError"><code class="flex name class">
 <span>class <span class="ident">JobExecutionError</span></span>
 <span>(</span><span>*args, **kwargs)</span>
@@ -115,6 +137,7 @@ el.replaceWith(d);
 </ul>
 <h3>Subclasses</h3>
 <ul class="hlist">
+<li><a title="bitrab.exceptions.JobCancelledError" href="#bitrab.exceptions.JobCancelledError">JobCancelledError</a></li>
 <li><a title="bitrab.exceptions.JobTimeoutError" href="#bitrab.exceptions.JobTimeoutError">JobTimeoutError</a></li>
 </ul>
 </dd>
@@ -160,6 +183,9 @@ el.replaceWith(d);
 </li>
 <li>
 <h4><code><a title="bitrab.exceptions.GitlabRunnerError" href="#bitrab.exceptions.GitlabRunnerError">GitlabRunnerError</a></code></h4>
+</li>
+<li>
+<h4><code><a title="bitrab.exceptions.JobCancelledError" href="#bitrab.exceptions.JobCancelledError">JobCancelledError</a></code></h4>
 </li>
 <li>
 <h4><code><a title="bitrab.exceptions.JobExecutionError" href="#bitrab.exceptions.JobExecutionError">JobExecutionError</a></code></h4>

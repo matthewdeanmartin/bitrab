@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import io
 import os
 import shutil
-import subprocess
-import threading
 
 import pytest
 
@@ -37,60 +34,6 @@ def bash_available() -> bool:
 
 
 bash_required = pytest.mark.skipif(not bash_available(), reason="Bash not available")
-
-
-class FakeStdin(io.StringIO):
-    def reconfigure(self, **_kwargs):
-        return None
-
-
-class _FakeCapturePopen:
-    def __init__(self, *args, **kwargs):
-        self.stdin = FakeStdin()
-        self.returncode = None
-        self.killed = False
-        self.communicate_calls = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def communicate(self, *_args, timeout=None):
-        self.communicate_calls += 1
-        if self.communicate_calls == 1:
-            raise subprocess.TimeoutExpired(cmd="bash", timeout=timeout)
-        self.returncode = -9
-        return ("", "")
-
-    def kill(self):
-        self.killed = True
-        self.returncode = -9
-
-
-class _FakeStreamPopen:
-    def __init__(self, *args, **kwargs):
-        self.stdout = io.StringIO("")
-        self.stderr = io.StringIO("")
-        self.stdin = FakeStdin()
-        self.returncode = None
-        self.killed = threading.Event()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def wait(self):
-        self.killed.wait(timeout=1)
-        self.returncode = -9
-        return self.returncode
-
-    def kill(self):
-        self.returncode = -9
-        self.killed.set()
 
 
 # ---------------------------------------------------------------------------
@@ -181,9 +124,8 @@ def test_timeout_defaults_to_none():
 # ---------------------------------------------------------------------------
 
 
-def test_capture_mode_timeout_raises_job_timeout_error(monkeypatch):
-    monkeypatch.setattr("bitrab.execution.shell.subprocess.Popen", _FakeCapturePopen)
-
+@bash_required
+def test_capture_mode_timeout_raises_job_timeout_error():
     with pytest.raises(JobTimeoutError):
         run_bash("sleep 10", mode="capture", check=False, timeout=0.5)
 
@@ -200,11 +142,10 @@ def test_capture_mode_no_timeout_completes():
 # ---------------------------------------------------------------------------
 
 
-def test_stream_mode_timeout_raises_job_timeout_error(monkeypatch):
-    monkeypatch.setattr("bitrab.execution.shell.subprocess.Popen", _FakeStreamPopen)
-
+@bash_required
+def test_stream_mode_timeout_raises_job_timeout_error():
     with pytest.raises(JobTimeoutError):
-        run_bash("sleep 10", mode="stream", check=False, timeout=0.01)
+        run_bash("sleep 10", mode="stream", check=False, timeout=0.5)
 
 
 @bash_required

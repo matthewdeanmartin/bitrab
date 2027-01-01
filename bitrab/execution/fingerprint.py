@@ -330,10 +330,10 @@ class FingerprintManager:
         self.computed = {}
         stage_index = {stage: i for i, stage in enumerate(pipeline.stages)}
         for job in pipeline.jobs:
-            names: set[str] = set(job.needs)
+            names: set[str] = set(job.needs or [])
             if job.dependencies is not None:
                 names.update(job.dependencies)
-            else:
+            elif job.needs is None:
                 own_index = stage_index.get(job.stage, len(pipeline.stages))
                 names.update(
                     other.name

@@ -42,13 +42,32 @@ el.replaceWith(d);
 <section>
 </section>
 <section>
+<h2 class="section-title" id="header-functions">Functions</h2>
+<dl>
+<dt id="bitrab.execution.job.was_interrupted"><code class="name flex">
+<span>def <span class="ident">was_interrupted</span></span>(<span>exc: BaseException | None) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def was_interrupted(exc: BaseException | None) -&gt; bool:
+    &#34;&#34;&#34;Return True if a failed attempt was caused by Ctrl-C.&#34;&#34;&#34;
+    if is_interrupted():
+        return True
+    return isinstance(exc, subprocess.CalledProcessError) and exc.returncode in INTERRUPT_EXIT_CODES</code></pre>
+</details>
+<div class="desc"><p>Return True if a failed attempt was caused by Ctrl-C.</p></div>
+</dd>
+</dl>
 </section>
 <section>
 <h2 class="section-title" id="header-classes">Classes</h2>
 <dl>
 <dt id="bitrab.execution.job.JobExecutor"><code class="flex name class">
 <span>class <span class="ident">JobExecutor</span></span>
-<span>(</span><span>variable_manager: VariableManager,<br>dry_run: bool = False,<br>project_dir: Path | None = None)</span>
+<span>(</span><span>variable_manager: VariableManager,<br>dry_run: bool = False,<br>project_dir: Path | None = None,<br>cache_enabled: bool = True)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -63,51 +82,72 @@ el.replaceWith(d);
         variable_manager: The VariableManager instance for managing variables.
     &#34;&#34;&#34;
 
-    def __init__(self, variable_manager: VariableManager, dry_run: bool = False, project_dir: Path | None = None):
+    def __init__(
+        self,
+        variable_manager: VariableManager,
+        dry_run: bool = False,
+        project_dir: Path | None = None,
+        cache_enabled: bool = True,
+    ):
         self.variable_manager = variable_manager
         self.job_history: list[RunResult] = []
         self.dry_run = dry_run
         self.project_dir = project_dir or Path.cwd()
+        self.state_root = self.project_dir
+        # Cache store anchored to the *original* project root.  When the
+        # stage runner scopes a copy of this executor to a worktree it
+        # rebinds project_dir but leaves cache_store_dir alone, so parallel
+        # worktree jobs share one cache under &lt;project&gt;/.bitrab/cache/.
+        self.cache_enabled = cache_enabled
+        self.cache_store_dir: Path = cache_root(self.project_dir)
+        # Cache is only meaningful inside git worktrees (each worktree is a
+        # fresh checkout with no .venv / node_modules / etc.).  In the default
+        # shared-filesystem mode every job already sees the live working
+        # directory, so restore/save would redundantly copy files that are
+        # already there — and could hit ETXTBSY when overwriting a running
+        # interpreter.  scope_executor_to_worktree() flips this to True.
+        self.in_worktree: bool = False
+        # Names of jobs the user asked to stop.  With the process backend this is a
+        # multiprocessing proxy, so that a request reaches jobs in worker processes.
+        self.cancelled_jobs: MutableMapping[str, bool] = {}
 
     # ---- retry helpers ----
 
     @staticmethod
-    def _env_delay_seconds() -&gt; int:
+    def env_delay_seconds() -&gt; int:
         try:
             return max(0, int(os.getenv(&#34;BITRAB_RETRY_DELAY_SECONDS&#34;, &#34;0&#34;)))
         except Exception:
             return 0
 
     @staticmethod
-    def _env_strategy() -&gt; str:
+    def env_strategy() -&gt; str:
         val = os.getenv(&#34;BITRAB_RETRY_STRATEGY&#34;, &#34;exponential&#34;).lower().strip()
         return val if val in {&#34;exponential&#34;, &#34;constant&#34;} else &#34;exponential&#34;
 
     @staticmethod
-    def _should_retry_when(when: list[str] | None, exc: BaseException) -&gt; bool:
+    def should_retry_when(when: list[str] | None, exc: BaseException) -&gt; bool:
         normalized = [str(w).strip().lower() for w in (when or []) if isinstance(w, (str, int))]
         if not normalized:
             return True  # default to retry on any failure if max&gt;0 was requested
         if &#34;always&#34; in normalized:
             return True
-        if &#34;script_failure&#34; in normalized and isinstance(exc, subprocess.CalledProcessError):
-            return True
-        return False
+        return bool(&#34;script_failure&#34; in normalized and isinstance(exc, subprocess.CalledProcessError))
 
     @staticmethod
-    def _should_retry_exit_codes(exit_codes: list[int], exc: BaseException) -&gt; bool:
+    def should_retry_exit_codes(exit_codes: list[int], exc: BaseException) -&gt; bool:
         if not exit_codes:
             return True  # no restriction by codes
         return isinstance(exc, subprocess.CalledProcessError) and exc.returncode in exit_codes
 
     @staticmethod
-    def _compute_delay_seconds(strategy: str, base: int, attempt_index: int) -&gt; float:
+    def compute_delay_seconds(strategy: str, base: int, attempt_index: int) -&gt; float:
         if base &lt;= 0:
             return 0.0
         if strategy == &#34;constant&#34;:
             return float(base)
         # exponential (default)
-        return float(base) * (2 ** (attempt_index - 1))
+        return base * 2.0 ** (attempt_index - 1)
 
     def build_context(
         self,
@@ -134,16 +174,11 @@ el.replaceWith(d);
                 jobs — simulating GitLab&#39;s pipeline variable passing via
                 ``artifacts: reports: dotenv:``.
         &#34;&#34;&#34;
-        env = self.variable_manager.prepare_environment(job)
-        if extra_env:
-            # extra_env sits between CI built-ins and job-level variables.
-            # We merge it after prepare_environment so that job.variables
-            # (already applied inside prepare_environment) take precedence.
-            # Re-apply job.variables on top to ensure correct priority.
-            env.update(extra_env)
-            env.update(job.variables)
-            env[&#34;CI_JOB_STAGE&#34;] = job.stage
-            env[&#34;CI_JOB_NAME&#34;] = job.name
+        env = self.variable_manager.prepare_environment(
+            job,
+            extra_env=extra_env,
+            project_dir=self.project_dir if self.in_worktree else None,
+        )
         if job_dir is not None:
             env[&#34;CI_JOB_DIR&#34;] = str(job_dir)
 
@@ -190,9 +225,27 @@ el.replaceWith(d);
                 raise ValueError(&#34;Either &#39;job&#39; or &#39;ctx&#39; must be provided&#34;)
             ctx = self.build_context(job, job_dir=job_dir, output_writer=output_writer, timeout=timeout)
 
-        self._execute_with_context(ctx)
+        self.execute_with_context(ctx)
 
-    def _execute_with_context(self, ctx: JobRuntimeContext) -&gt; None:
+    def execute_with_context(self, ctx: JobRuntimeContext) -&gt; None:
+        &#34;&#34;&#34;Execute with optional cross-process ``resource_group`` serialization.&#34;&#34;&#34;
+        group = ctx.job.resource_group
+        if not group or self.dry_run:
+            self._execute_with_context_unlocked(ctx)
+            return
+        writer = ctx.output_writer
+        job_print = (lambda message: safe_print(message, file=writer)) if writer else safe_print
+        lock = self.state_root / &#34;.bitrab&#34; / &#34;locks&#34; / f&#34;{sanitize_job_name(group)}.lock&#34;
+        timeout = ctx.timeout if ctx.timeout is not None else 365 * 24 * 60 * 60
+        job_print(f&#34;  🔒 Waiting for resource_group {group!r}...&#34;)
+        try:
+            with FileLock(lock, timeout=timeout):
+                job_print(f&#34;  🔓 Acquired resource_group {group!r}&#34;)
+                self._execute_with_context_unlocked(ctx)
+        except FileLockTimeout as exc:
+            raise JobExecutionError(f&#34;Job {ctx.job.name} timed out waiting for resource_group {group!r}&#34;) from exc
+
+    def _execute_with_context_unlocked(self, ctx: JobRuntimeContext) -&gt; None:
         &#34;&#34;&#34;Core execution loop driven by a :class:`JobRuntimeContext`.&#34;&#34;&#34;
         job = ctx.job
         output_writer = ctx.output_writer
@@ -202,103 +255,141 @@ el.replaceWith(d);
         execution_dir = ctx.project_dir
         env = dict(ctx.env)  # mutable copy (frozen dataclass stores the original)
 
-        _print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
-        _print(f&#34;🔧 Running job: {job.name} (stage: {job.stage})&#34;)
+        job_print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
+        job_print(f&#34;🔧 Running job: {job.name} (stage: {job.stage})&#34;)
 
         job_timeout = ctx.timeout
         deadline: float | None = (time.monotonic() + job_timeout) if job_timeout is not None else None
 
-        max_attempts = 1 + max(0, int(job.retry_max))
-        attempt = 0
-        last_exc: BaseException | None = None
+        # cache: restore (pull) before before_script; save (push) after
+        # scripts.  Active only inside a git worktree — in the default
+        # shared-filesystem mode the working directory already contains every
+        # file the cache would copy back, so restore/save is a no-op at best
+        # and risks ETXTBSY when overwriting a running interpreter at worst.
+        # Skipped entirely under --dry-run and --no-cache regardless.
+        use_cache = bool(job.cache) and self.cache_enabled and self.in_worktree and not self.dry_run
+        if use_cache:
+            job_print(&#34;  📦 Restoring cache...&#34;)
+            restore_caches(job, self.cache_store_dir, execution_dir, env)
 
-        # env-configured timing controls
-        base_delay = self._env_delay_seconds()
-        strategy = self._env_strategy()
+        max_attempts = 1 + max(0, int(job.retry_max))
+        base_delay = self.env_delay_seconds()
+        strategy = self.env_strategy()
         skip_sleep = os.getenv(&#34;BITRAB_RETRY_NO_SLEEP&#34;) == &#34;1&#34;
 
+        error: Exception | None = None
+        attempt = 0
         while attempt &lt; max_attempts:
             attempt += 1
             if max_attempts &gt; 1:
-                _print(f&#34;  🔁 Attempt {attempt}/{max_attempts}&#34;)
+                job_print(f&#34;  🔁 Attempt {attempt}/{max_attempts}&#34;)
 
-            try:
-                if job.before_script:
-                    _print(&#34;  📋 Running before_script...&#34;)
-                    self._execute_scripts(
-                        job.before_script, env, execution_dir, output_writer=output_writer, deadline=deadline
-                    )
-
-                if job.script:
-                    _print(&#34;  🚀 Running script...&#34;)
-                    self._execute_scripts(
-                        job.script, env, execution_dir, output_writer=output_writer, deadline=deadline
-                    )
-
-                _print(f&#34;✅ Job {job.name} completed successfully&#34;)
-                return
-
-            except JobTimeoutError:
-                _print(f&#34;  ⏱️ Job {job.name} timed out after {job_timeout}s&#34;)
-                raise
-            except subprocess.CalledProcessError as e:
-                last_exc = e
-                _print(f&#34;  ❗ Job step failed with exit code {e.returncode}&#34;)
-                if FAIL_FAST:
-                    raise
-            except BaseException as e:
-                last_exc = e
-                _print(f&#34;  ❗ Job step raised an exception: {e!r}&#34;)
-            finally:
-                if job.after_script:
-                    _print(&#34;  📋 Running after_script...&#34;)
-                    try:
-                        self._execute_scripts(
-                            job.after_script, env, execution_dir, output_writer=output_writer, deadline=deadline
-                        )
-                    except subprocess.CalledProcessError as e2:
-                        last_exc = last_exc or e2
-                        _print(f&#34;  ❗ after_script failed with exit code {e2.returncode}&#34;)
-
-            # failed attempt
-            if attempt &gt;= max_attempts:
+            error = self.run_attempt(ctx, env, deadline)
+            if isinstance(error, JobCancelledError):
+                job_print(&#34;  🛑 Cancelled&#34;)
+                break
+            self.run_after_script(ctx, env, succeeded=error is None)
+            if error is None or isinstance(error, JobTimeoutError) or attempt &gt;= max_attempts:
                 break
 
+            if was_interrupted(error):
+                job_print(&#34;  🛑 Interrupted; will not retry.&#34;)
+                break
             # honor exit_codes restriction first; then when
-            if not self._should_retry_exit_codes(job.retry_exit_codes, last_exc or Exception(&#34;unknown failure&#34;)):
-                _print(&#34;  ↩️  Retry blocked by exit_codes; will not retry.&#34;)
+            if not self.should_retry_exit_codes(job.retry_exit_codes, error):
+                job_print(&#34;  ↩️  Retry blocked by exit_codes; will not retry.&#34;)
                 break
-            if not self._should_retry_when(job.retry_when, last_exc or Exception(&#34;unknown failure&#34;)):
-                _print(&#34;  ↩️  Retry conditions not met (when); will not retry.&#34;)
+            if not self.should_retry_when(job.retry_when, error):
+                job_print(&#34;  ↩️  Retry conditions not met (when); will not retry.&#34;)
                 break
 
-            delay = self._compute_delay_seconds(strategy, base_delay, attempt)
+            delay = self.compute_delay_seconds(strategy, base_delay, attempt)
             if delay &gt; 0 and not skip_sleep:
-                _print(f&#34;  ⏳ Waiting {delay:.2f}s before retry...&#34;)
+                job_print(f&#34;  ⏳ Waiting {delay:.2f}s before retry...&#34;)
                 time.sleep(delay)
 
-            _print(&#34;  🔄 Retrying job...&#34;)
+            job_print(&#34;  🔄 Retrying job...&#34;)
 
-        # out of attempts
-        if isinstance(last_exc, subprocess.CalledProcessError):
-            raise JobExecutionError(
-                f&#34;Job {job.name} failed after {attempt} attempt(s) with exit code {last_exc.returncode}&#34;
-            ) from last_exc
-        raise JobExecutionError(f&#34;Job {job.name} failed after {attempt} attempt(s).&#34;) from last_exc
+        if use_cache and not isinstance(error, JobCancelledError):
+            job_print(&#34;  📦 Saving cache...&#34;)
+            save_caches(job, self.cache_store_dir, execution_dir, env, succeeded=error is None)
+        if error is None:
+            return
+        if isinstance(error, (JobTimeoutError, JobCancelledError)):
+            raise error
+        detail = (
+            f&#34; with exit code {error.returncode}&#34; if isinstance(error, subprocess.CalledProcessError) else f&#34;: {error}&#34;
+        )
+        raise JobExecutionError(f&#34;Job {job.name} failed after {attempt} attempt(s){detail}&#34;) from error
 
-    def _execute_scripts(
+    def run_attempt(self, ctx: JobRuntimeContext, env: dict[str, str], deadline: float | None) -&gt; Exception | None:
+        &#34;&#34;&#34;Run ``before_script`` and ``script`` once; return what went wrong, if anything.&#34;&#34;&#34;
+        job = ctx.job
+        job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+        try:
+            # One shell for both, so exports, cd and activated virtualenvs carry over.
+            if job.before_script or job.script:
+                self.execute_scripts(
+                    job.script,
+                    env,
+                    ctx.project_dir,
+                    output_writer=ctx.output_writer,
+                    deadline=deadline,
+                    before_script=job.before_script,
+                    job_name=job.name,
+                )
+        except JobCancelledError as exc:
+            return exc
+        except JobTimeoutError as exc:
+            job_print(f&#34;  ⏱️ Job {job.name} timed out after {ctx.timeout}s&#34;)
+            return exc
+        except subprocess.CalledProcessError as exc:
+            job_print(f&#34;  ❗ Job step failed with exit code {exc.returncode}&#34;)
+            return exc
+        except Exception as exc:
+            job_print(f&#34;  ❗ Job step raised an exception: {exc!r}&#34;)
+            return exc
+        job_print(f&#34;✅ Job {job.name} completed successfully&#34;)
+        return None
+
+    def run_after_script(self, ctx: JobRuntimeContext, env: dict[str, str], succeeded: bool) -&gt; None:
+        &#34;&#34;&#34;Run ``after_script`` in its own shell.  Whatever happens here, the job&#39;s result stands.&#34;&#34;&#34;
+        job = ctx.job
+        if not job.after_script or is_interrupted():
+            return
+        job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+        job_print(&#34;  📋 Running after_script...&#34;)
+        try:
+            self.execute_scripts(
+                job.after_script,
+                {**env, &#34;CI_JOB_STATUS&#34;: &#34;success&#34; if succeeded else &#34;failed&#34;},
+                ctx.project_dir,
+                output_writer=ctx.output_writer,
+                deadline=time.monotonic() + AFTER_SCRIPT_TIMEOUT_SECONDS,
+                job_name=job.name,
+            )
+        except subprocess.CalledProcessError as exc:
+            job_print(f&#34;  ⚠️ after_script failed with exit code {exc.returncode}; the job&#39;s result is unchanged&#34;)
+        except Exception as exc:
+            job_print(f&#34;  ⚠️ after_script failed: {exc}; the job&#39;s result is unchanged&#34;)
+
+    def execute_scripts(
         self,
         scripts: list[str],
         env: dict[str, str],
         cwd: Path | None = None,
         output_writer: TextWriter | None = None,
         deadline: float | None = None,
+        before_script: list[str] | None = None,
+        job_name: str = &#34;&#34;,
     ) -&gt; None:
         &#34;&#34;&#34;
-        Execute a list of script commands.
+        Execute a list of script commands in one shell.
 
         Args:
             scripts: The list of scripts to execute.
+            before_script: Commands to run first, in the same shell.
+            job_name: Name under which the user can cancel these scripts.
             env: The environment variables for the scripts.
             cwd: Optional working directory.
             output_writer: Optional file-like object to direct all output into.
@@ -309,32 +400,33 @@ el.replaceWith(d);
             subprocess.CalledProcessError: If a script exits with a non-zero code.
             JobTimeoutError: If the deadline is reached before the script finishes.
         &#34;&#34;&#34;
-        _print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
+        job_print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
 
-        lines = []
-        for script in scripts:
-            if not isinstance(script, str):
-                raise BitrabError(f&#34;{script} is not a string&#34;)
-            if not script.strip():
-                continue
-
-            lines.append(script)
+        lines: list[str] = []
+        sections = [(&#34;  📋 Running before_script...&#34;, before_script), (&#34;  🚀 Running script...&#34;, scripts)]
+        for header, commands in sections:
+            if before_script is not None and commands:
+                job_print(header)
+            for command in commands or []:
+                if not isinstance(command, str):
+                    raise BitrabError(f&#34;{command} is not a string&#34;)
+                if command.strip():
+                    lines.append(command)
+                    job_print(f&#34;    $ {command}&#34;)
 
         full_script = &#34;\n&#34;.join(lines)
-        for line in lines:
-            _print(f&#34;    $ {line}&#34;)
 
         target_cwd = cwd or self.project_dir
 
         if self.dry_run:
-            _print(&#34;    ↪ dry-run preview only&#34;)
+            job_print(&#34;    ↪ dry-run preview only&#34;)
             result = RunResult(0, &#34;&#34;, &#34;&#34;)
         else:
             remaining: float | None = None
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining &lt;= 0:
-                    raise JobTimeoutError(&#34;Job timed out before script could start&#34;)
+                    raise JobTimeoutError(&#34;Job timeout before script start&#34;)
 
             result = run_bash(
                 full_script,
@@ -344,6 +436,7 @@ el.replaceWith(d);
                 stdout_target=output_writer,
                 stderr_target=output_writer,
                 timeout=remaining,
+                cancelled=lambda: is_interrupted() or job_name in self.cancelled_jobs,
             )
         self.job_history.append(result)
 
@@ -351,11 +444,101 @@ el.replaceWith(d);
             raise subprocess.CalledProcessError(result.returncode, full_script)</code></pre>
 </details>
 <div class="desc"><p>Executes individual jobs.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>variable_manager</code></strong></dt>
 <dd>The VariableManager instance for managing variables.</dd>
 </dl></div>
+<h3>Static methods</h3>
+<dl>
+<dt id="bitrab.execution.job.JobExecutor.compute_delay_seconds"><code class="name flex">
+<span>def <span class="ident">compute_delay_seconds</span></span>(<span>strategy: str, base: int, attempt_index: int) ‑> float</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def compute_delay_seconds(strategy: str, base: int, attempt_index: int) -&gt; float:
+    if base &lt;= 0:
+        return 0.0
+    if strategy == &#34;constant&#34;:
+        return float(base)
+    # exponential (default)
+    return base * 2.0 ** (attempt_index - 1)</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.env_delay_seconds"><code class="name flex">
+<span>def <span class="ident">env_delay_seconds</span></span>(<span>) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def env_delay_seconds() -&gt; int:
+    try:
+        return max(0, int(os.getenv(&#34;BITRAB_RETRY_DELAY_SECONDS&#34;, &#34;0&#34;)))
+    except Exception:
+        return 0</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.env_strategy"><code class="name flex">
+<span>def <span class="ident">env_strategy</span></span>(<span>) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def env_strategy() -&gt; str:
+    val = os.getenv(&#34;BITRAB_RETRY_STRATEGY&#34;, &#34;exponential&#34;).lower().strip()
+    return val if val in {&#34;exponential&#34;, &#34;constant&#34;} else &#34;exponential&#34;</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.should_retry_exit_codes"><code class="name flex">
+<span>def <span class="ident">should_retry_exit_codes</span></span>(<span>exit_codes: list[int], exc: BaseException) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def should_retry_exit_codes(exit_codes: list[int], exc: BaseException) -&gt; bool:
+    if not exit_codes:
+        return True  # no restriction by codes
+    return isinstance(exc, subprocess.CalledProcessError) and exc.returncode in exit_codes</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.should_retry_when"><code class="name flex">
+<span>def <span class="ident">should_retry_when</span></span>(<span>when: list[str] | None, exc: BaseException) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@staticmethod
+def should_retry_when(when: list[str] | None, exc: BaseException) -&gt; bool:
+    normalized = [str(w).strip().lower() for w in (when or []) if isinstance(w, (str, int))]
+    if not normalized:
+        return True  # default to retry on any failure if max&gt;0 was requested
+    if &#34;always&#34; in normalized:
+        return True
+    return bool(&#34;script_failure&#34; in normalized and isinstance(exc, subprocess.CalledProcessError))</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+</dl>
 <h3>Methods</h3>
 <dl>
 <dt id="bitrab.execution.job.JobExecutor.build_context"><code class="name flex">
@@ -391,16 +574,11 @@ el.replaceWith(d);
             jobs — simulating GitLab&#39;s pipeline variable passing via
             ``artifacts: reports: dotenv:``.
     &#34;&#34;&#34;
-    env = self.variable_manager.prepare_environment(job)
-    if extra_env:
-        # extra_env sits between CI built-ins and job-level variables.
-        # We merge it after prepare_environment so that job.variables
-        # (already applied inside prepare_environment) take precedence.
-        # Re-apply job.variables on top to ensure correct priority.
-        env.update(extra_env)
-        env.update(job.variables)
-        env[&#34;CI_JOB_STAGE&#34;] = job.stage
-        env[&#34;CI_JOB_NAME&#34;] = job.name
+    env = self.variable_manager.prepare_environment(
+        job,
+        extra_env=extra_env,
+        project_dir=self.project_dir if self.in_worktree else None,
+    )
     if job_dir is not None:
         env[&#34;CI_JOB_DIR&#34;] = str(job_dir)
 
@@ -419,8 +597,9 @@ el.replaceWith(d);
 wires in <code>CI_JOB_DIR</code>.
 The returned context is frozen and can be
 passed to :meth:<code>execute_job</code>.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>job</code></strong></dt>
 <dd>The job configuration.</dd>
 <dt><strong><code>job_dir</code></strong></dt>
@@ -479,7 +658,7 @@ jobs — simulating GitLab's pipeline variable passing via
             raise ValueError(&#34;Either &#39;job&#39; or &#39;ctx&#39; must be provided&#34;)
         ctx = self.build_context(job, job_dir=job_dir, output_writer=output_writer, timeout=timeout)
 
-    self._execute_with_context(ctx)</code></pre>
+    self.execute_with_context(ctx)</code></pre>
 </details>
 <div class="desc"><p>Execute a single job.</p>
 <p>May be called in two ways:</p>
@@ -496,11 +675,217 @@ executor.execute_job(ctx=ctx)</p>
 </ol>
 <p>When <em>ctx</em> is provided, <em>job</em>, <em>job_dir</em>, <em>output_writer</em>, and
 <em>timeout</em> are ignored.</p>
-<h2 id="raises">Raises</h2>
 <dl>
+<dt>Raises</dt>
+<dt>-----=</dt>
 <dt><code>JobExecutionError</code></dt>
 <dd>If the job fails to execute successfully.</dd>
 </dl></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.execute_scripts"><code class="name flex">
+<span>def <span class="ident">execute_scripts</span></span>(<span>self,<br>scripts: list[str],<br>env: dict[str, str],<br>cwd: Path | None = None,<br>output_writer: TextWriter | None = None,<br>deadline: float | None = None,<br>before_script: list[str] | None = None,<br>job_name: str = '') ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def execute_scripts(
+    self,
+    scripts: list[str],
+    env: dict[str, str],
+    cwd: Path | None = None,
+    output_writer: TextWriter | None = None,
+    deadline: float | None = None,
+    before_script: list[str] | None = None,
+    job_name: str = &#34;&#34;,
+) -&gt; None:
+    &#34;&#34;&#34;
+    Execute a list of script commands in one shell.
+
+    Args:
+        scripts: The list of scripts to execute.
+        before_script: Commands to run first, in the same shell.
+        job_name: Name under which the user can cancel these scripts.
+        env: The environment variables for the scripts.
+        cwd: Optional working directory.
+        output_writer: Optional file-like object to direct all output into.
+        deadline: monotonic clock deadline; if set, remaining time is passed
+                  as the timeout to run_bash.
+
+    Raises:
+        subprocess.CalledProcessError: If a script exits with a non-zero code.
+        JobTimeoutError: If the deadline is reached before the script finishes.
+    &#34;&#34;&#34;
+    job_print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
+
+    lines: list[str] = []
+    sections = [(&#34;  📋 Running before_script...&#34;, before_script), (&#34;  🚀 Running script...&#34;, scripts)]
+    for header, commands in sections:
+        if before_script is not None and commands:
+            job_print(header)
+        for command in commands or []:
+            if not isinstance(command, str):
+                raise BitrabError(f&#34;{command} is not a string&#34;)
+            if command.strip():
+                lines.append(command)
+                job_print(f&#34;    $ {command}&#34;)
+
+    full_script = &#34;\n&#34;.join(lines)
+
+    target_cwd = cwd or self.project_dir
+
+    if self.dry_run:
+        job_print(&#34;    ↪ dry-run preview only&#34;)
+        result = RunResult(0, &#34;&#34;, &#34;&#34;)
+    else:
+        remaining: float | None = None
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining &lt;= 0:
+                raise JobTimeoutError(&#34;Job timeout before script start&#34;)
+
+        result = run_bash(
+            full_script,
+            env=env,
+            cwd=target_cwd,
+            check=False,
+            stdout_target=output_writer,
+            stderr_target=output_writer,
+            timeout=remaining,
+            cancelled=lambda: is_interrupted() or job_name in self.cancelled_jobs,
+        )
+    self.job_history.append(result)
+
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, full_script)</code></pre>
+</details>
+<div class="desc"><p>Execute a list of script commands in one shell.</p>
+<dl>
+<dt>Args</dt>
+<dt>-----=</dt>
+<dt><strong><code>scripts</code></strong></dt>
+<dd>The list of scripts to execute.</dd>
+<dt><strong><code>before_script</code></strong></dt>
+<dd>Commands to run first, in the same shell.</dd>
+<dt><strong><code>job_name</code></strong></dt>
+<dd>Name under which the user can cancel these scripts.</dd>
+<dt><strong><code>env</code></strong></dt>
+<dd>The environment variables for the scripts.</dd>
+<dt><strong><code>cwd</code></strong></dt>
+<dd>Optional working directory.</dd>
+<dt><strong><code>output_writer</code></strong></dt>
+<dd>Optional file-like object to direct all output into.</dd>
+<dt><strong><code>deadline</code></strong></dt>
+<dd>monotonic clock deadline; if set, remaining time is passed
+as the timeout to run_bash.</dd>
+<dt>Raises</dt>
+<dt>-----=</dt>
+<dt><code>subprocess.CalledProcessError</code></dt>
+<dd>If a script exits with a non-zero code.</dd>
+<dt><code>JobTimeoutError</code></dt>
+<dd>If the deadline is reached before the script finishes.</dd>
+</dl></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.execute_with_context"><code class="name flex">
+<span>def <span class="ident">execute_with_context</span></span>(<span>self,<br>ctx: <a title="bitrab.execution.job.JobRuntimeContext" href="#bitrab.execution.job.JobRuntimeContext">JobRuntimeContext</a>) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def execute_with_context(self, ctx: JobRuntimeContext) -&gt; None:
+    &#34;&#34;&#34;Execute with optional cross-process ``resource_group`` serialization.&#34;&#34;&#34;
+    group = ctx.job.resource_group
+    if not group or self.dry_run:
+        self._execute_with_context_unlocked(ctx)
+        return
+    writer = ctx.output_writer
+    job_print = (lambda message: safe_print(message, file=writer)) if writer else safe_print
+    lock = self.state_root / &#34;.bitrab&#34; / &#34;locks&#34; / f&#34;{sanitize_job_name(group)}.lock&#34;
+    timeout = ctx.timeout if ctx.timeout is not None else 365 * 24 * 60 * 60
+    job_print(f&#34;  🔒 Waiting for resource_group {group!r}...&#34;)
+    try:
+        with FileLock(lock, timeout=timeout):
+            job_print(f&#34;  🔓 Acquired resource_group {group!r}&#34;)
+            self._execute_with_context_unlocked(ctx)
+    except FileLockTimeout as exc:
+        raise JobExecutionError(f&#34;Job {ctx.job.name} timed out waiting for resource_group {group!r}&#34;) from exc</code></pre>
+</details>
+<div class="desc"><p>Execute with optional cross-process <code>resource_group</code> serialization.</p></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.run_after_script"><code class="name flex">
+<span>def <span class="ident">run_after_script</span></span>(<span>self,<br>ctx: <a title="bitrab.execution.job.JobRuntimeContext" href="#bitrab.execution.job.JobRuntimeContext">JobRuntimeContext</a>,<br>env: dict[str, str],<br>succeeded: bool) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_after_script(self, ctx: JobRuntimeContext, env: dict[str, str], succeeded: bool) -&gt; None:
+    &#34;&#34;&#34;Run ``after_script`` in its own shell.  Whatever happens here, the job&#39;s result stands.&#34;&#34;&#34;
+    job = ctx.job
+    if not job.after_script or is_interrupted():
+        return
+    job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+    job_print(&#34;  📋 Running after_script...&#34;)
+    try:
+        self.execute_scripts(
+            job.after_script,
+            {**env, &#34;CI_JOB_STATUS&#34;: &#34;success&#34; if succeeded else &#34;failed&#34;},
+            ctx.project_dir,
+            output_writer=ctx.output_writer,
+            deadline=time.monotonic() + AFTER_SCRIPT_TIMEOUT_SECONDS,
+            job_name=job.name,
+        )
+    except subprocess.CalledProcessError as exc:
+        job_print(f&#34;  ⚠️ after_script failed with exit code {exc.returncode}; the job&#39;s result is unchanged&#34;)
+    except Exception as exc:
+        job_print(f&#34;  ⚠️ after_script failed: {exc}; the job&#39;s result is unchanged&#34;)</code></pre>
+</details>
+<div class="desc"><p>Run <code>after_script</code> in its own shell.
+Whatever happens here, the job's result stands.</p></div>
+</dd>
+<dt id="bitrab.execution.job.JobExecutor.run_attempt"><code class="name flex">
+<span>def <span class="ident">run_attempt</span></span>(<span>self,<br>ctx: <a title="bitrab.execution.job.JobRuntimeContext" href="#bitrab.execution.job.JobRuntimeContext">JobRuntimeContext</a>,<br>env: dict[str, str],<br>deadline: float | None) ‑> Exception | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_attempt(self, ctx: JobRuntimeContext, env: dict[str, str], deadline: float | None) -&gt; Exception | None:
+    &#34;&#34;&#34;Run ``before_script`` and ``script`` once; return what went wrong, if anything.&#34;&#34;&#34;
+    job = ctx.job
+    job_print = (lambda msg: safe_print(msg, file=ctx.output_writer)) if ctx.output_writer else safe_print
+    try:
+        # One shell for both, so exports, cd and activated virtualenvs carry over.
+        if job.before_script or job.script:
+            self.execute_scripts(
+                job.script,
+                env,
+                ctx.project_dir,
+                output_writer=ctx.output_writer,
+                deadline=deadline,
+                before_script=job.before_script,
+                job_name=job.name,
+            )
+    except JobCancelledError as exc:
+        return exc
+    except JobTimeoutError as exc:
+        job_print(f&#34;  ⏱️ Job {job.name} timed out after {ctx.timeout}s&#34;)
+        return exc
+    except subprocess.CalledProcessError as exc:
+        job_print(f&#34;  ❗ Job step failed with exit code {exc.returncode}&#34;)
+        return exc
+    except Exception as exc:
+        job_print(f&#34;  ❗ Job step raised an exception: {exc!r}&#34;)
+        return exc
+    job_print(f&#34;✅ Job {job.name} completed successfully&#34;)
+    return None</code></pre>
+</details>
+<div class="desc"><p>Run <code>before_script</code> and <code>script</code> once; return what went wrong, if anything.</p></div>
 </dd>
 </dl>
 </dd>
@@ -539,8 +924,9 @@ class JobRuntimeContext:
 <div class="desc"><p>Frozen per-job context built once before execution begins.</p>
 <p>Replaces the pattern where :meth:<code><a title="bitrab.execution.job.JobExecutor.execute_job" href="#bitrab.execution.job.JobExecutor.execute_job">JobExecutor.execute_job()</a></code> receives
 scattered parameters and rebuilds the environment on every call.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>job</code></strong></dt>
 <dd>The job configuration.</dd>
 <dt><strong><code>env</code></strong></dt>
@@ -595,13 +981,27 @@ scattered parameters and rebuilds the environment on every call.</p>
 <li><code><a title="bitrab.execution" href="index.html">bitrab.execution</a></code></li>
 </ul>
 </li>
+<li><h3><a href="#header-functions">Functions</a></h3>
+<ul class="">
+<li><code><a title="bitrab.execution.job.was_interrupted" href="#bitrab.execution.job.was_interrupted">was_interrupted</a></code></li>
+</ul>
+</li>
 <li><h3><a href="#header-classes">Classes</a></h3>
 <ul>
 <li>
 <h4><code><a title="bitrab.execution.job.JobExecutor" href="#bitrab.execution.job.JobExecutor">JobExecutor</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.execution.job.JobExecutor.build_context" href="#bitrab.execution.job.JobExecutor.build_context">build_context</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.compute_delay_seconds" href="#bitrab.execution.job.JobExecutor.compute_delay_seconds">compute_delay_seconds</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.env_delay_seconds" href="#bitrab.execution.job.JobExecutor.env_delay_seconds">env_delay_seconds</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.env_strategy" href="#bitrab.execution.job.JobExecutor.env_strategy">env_strategy</a></code></li>
 <li><code><a title="bitrab.execution.job.JobExecutor.execute_job" href="#bitrab.execution.job.JobExecutor.execute_job">execute_job</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.execute_scripts" href="#bitrab.execution.job.JobExecutor.execute_scripts">execute_scripts</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.execute_with_context" href="#bitrab.execution.job.JobExecutor.execute_with_context">execute_with_context</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.run_after_script" href="#bitrab.execution.job.JobExecutor.run_after_script">run_after_script</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.run_attempt" href="#bitrab.execution.job.JobExecutor.run_attempt">run_attempt</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.should_retry_exit_codes" href="#bitrab.execution.job.JobExecutor.should_retry_exit_codes">should_retry_exit_codes</a></code></li>
+<li><code><a title="bitrab.execution.job.JobExecutor.should_retry_when" href="#bitrab.execution.job.JobExecutor.should_retry_when">should_retry_when</a></code></li>
 </ul>
 </li>
 <li>

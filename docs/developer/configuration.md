@@ -121,11 +121,11 @@ the explicit offline/reproducible mechanism.
 
 Bitrab also reads `pyproject.toml` for local execution behavior in `mutation.py`:
 
-- `parallel_backend`
-- `use_git_worktrees`
-- `worktree_root`
-- `serial`
-- `warn_on_mutation`
-- mutation whitelist patterns
+- `serial`: run one job at a time; an explicit `--parallel` overrides it
+- `parallel_backend`: `"process"` (default) or `"thread"`
+- `dag_scheduler`: `"ready"` (default) or `"batch"`, the scheduler of bitrab 0.5
+- `use_git_worktrees` (default `false`) and `worktree_root`
+- `warn_on_mutation` and the mutation whitelist patterns
+- `fingerprint_env` and `changes_base`
 
 That means runtime behavior is split between **pipeline config** and **local project config**.

@@ -1,7 +1,6 @@
 # Bitrab quality gate — runs the same checks as the GitHub Actions workflows
 # but inside a single container, multithreaded (parallel backend).
-# All quality jobs run concurrently in the "test" stage; only pytest depends
-# on lint passing first (keeps fast feedback on style errors).
+# All quality jobs run concurrently in the "test" stage.
 
 image: python:3.11-slim
 
@@ -45,7 +44,7 @@ install:
     uv sync --all-extras
 
 # ---------------------------------------------------------------------------
-# TEST STAGE  (lint, mypy, precommit run in parallel; pytest waits for lint)
+# TEST STAGE  (lint, mypy, precommit and pytest run in parallel)
 # ---------------------------------------------------------------------------
 
 lint:
@@ -76,8 +75,6 @@ pytest:
   stage: test
   variables:
     BITRAB_FINGERPRINT_PATHS: "bitrab/**/*.py,test/**/*.py,pyproject.toml"
-  # parallel everywhere.
-  needs: []
   script: >-
     ./scripts/pytest.sh
   artifacts:

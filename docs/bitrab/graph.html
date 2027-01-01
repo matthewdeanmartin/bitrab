@@ -53,6 +53,141 @@ print(render_pipeline_graph(pipeline, fmt="dot"))
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.graph.append_legend"><code class="name flex">
+<span>def <span class="ident">append_legend</span></span>(<span>lines: list[str], is_dag: bool, pipeline: PipelineConfig) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def append_legend(lines: list[str], is_dag: bool, pipeline: PipelineConfig) -&gt; None:
+    &#34;&#34;&#34;Append a summary line with job/stage counts.&#34;&#34;&#34;
+    total_jobs = len(pipeline.jobs)
+    total_stages = len(pipeline.stages)
+    dag_jobs = sum(1 for j in pipeline.jobs if j.needs is not None)
+
+    lines.append(
+        f&#34;  {total_stages} stage(s), {total_jobs} job(s)&#34;,
+    )
+    if is_dag:
+        lines.append(f&#34;  {dag_jobs} job(s) have explicit needs: dependencies&#34;)
+    lines.append(&#34;&#34;)</code></pre>
+</details>
+<div class="desc"><p>Append a summary line with job/stage counts.</p></div>
+</dd>
+<dt id="bitrab.graph.dot_id"><code class="name flex">
+<span>def <span class="ident">dot_id</span></span>(<span>name: str) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def dot_id(name: str) -&gt; str:
+    &#34;&#34;&#34;Convert a job/stage name to a valid DOT identifier.&#34;&#34;&#34;
+    return &#39;&#34;&#39; + name.replace(&#39;&#34;&#39;, &#39;\\&#34;&#39;) + &#39;&#34;&#39;</code></pre>
+</details>
+<div class="desc"><p>Convert a job/stage name to a valid DOT identifier.</p></div>
+</dd>
+<dt id="bitrab.graph.dot_job_attrs"><code class="name flex">
+<span>def <span class="ident">dot_job_attrs</span></span>(<span>job: JobConfig) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def dot_job_attrs(job: JobConfig) -&gt; str:
+    &#34;&#34;&#34;Return extra DOT attributes for a job node.&#34;&#34;&#34;
+    parts: list[str] = []
+    if getattr(job, &#34;when&#34;, None) == &#34;manual&#34;:
+        parts.append(&#34;fillcolor=lightyellow&#34;)
+    elif getattr(job, &#34;allow_failure&#34;, False):
+        parts.append(&#34;fillcolor=lightsalmon&#34;)
+    if parts:
+        return &#34;, &#34; + &#34;, &#34;.join(parts)
+    return &#34;&#34;</code></pre>
+</details>
+<div class="desc"><p>Return extra DOT attributes for a job node.</p></div>
+</dd>
+<dt id="bitrab.graph.job_attrs"><code class="name flex">
+<span>def <span class="ident">job_attrs</span></span>(<span>job: JobConfig) ‑> list[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def job_attrs(job: JobConfig) -&gt; list[str]:
+    &#34;&#34;&#34;Return a list of notable attribute labels for a job.&#34;&#34;&#34;
+    attrs: list[str] = []
+    if getattr(job, &#34;when&#34;, None) and job.when not in (&#34;on_success&#34;, None):
+        attrs.append(f&#34;when:{job.when}&#34;)
+    if getattr(job, &#34;allow_failure&#34;, False):
+        attrs.append(&#34;allow_failure&#34;)
+    return attrs</code></pre>
+</details>
+<div class="desc"><p>Return a list of notable attribute labels for a job.</p></div>
+</dd>
+<dt id="bitrab.graph.render_dot"><code class="name flex">
+<span>def <span class="ident">render_dot</span></span>(<span>pipeline: PipelineConfig) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def render_dot(pipeline: PipelineConfig) -&gt; str:
+    &#34;&#34;&#34;Render a Graphviz DOT representation of the pipeline.&#34;&#34;&#34;
+    lines: list[str] = []
+    jobs_by_stage = organize_jobs_by_stage(pipeline)
+
+    lines.append(&#34;digraph pipeline {&#34;)
+    lines.append(&#34;  rankdir=LR;&#34;)
+    lines.append(&#34;  node [shape=box, style=filled, fillcolor=lightblue];&#34;)
+    lines.append(&#34;&#34;)
+
+    # Render stages as subgraphs (clusters)
+    for _i, stage in enumerate(pipeline.stages):
+        jobs = jobs_by_stage.get(stage, [])
+        safe_stage = dot_id(stage)
+        lines.append(f&#34;  subgraph cluster_{safe_stage} {{&#34;)
+        lines.append(f&#39;    label=&#34;{stage}&#34;;&#39;)
+        lines.append(&#34;    style=rounded;&#34;)
+        lines.append(&#34;    color=gray;&#34;)
+        for job in jobs:
+            job_id = dot_id(job.name)
+            attrs = dot_job_attrs(job)
+            lines.append(f&#39;    {job_id} [label=&#34;{job.name}&#34;{attrs}];&#39;)
+        lines.append(&#34;  }&#34;)
+        lines.append(&#34;&#34;)
+
+    # Render edges
+    has_dag = has_dag_jobs(pipeline)
+    if has_dag:
+        # Explicit needs: edges
+        for job in pipeline.jobs:
+            if job.needs:
+                job_id = dot_id(job.name)
+                for dep in job.needs:
+                    dep_id = dot_id(dep)
+                    lines.append(f&#34;  {dep_id} -&gt; {job_id};&#34;)
+    else:
+        # Stage ordering edges: each job in stage N → each job in stage N+1
+        stage_list = pipeline.stages
+        for i in range(len(stage_list) - 1):
+            cur_jobs = jobs_by_stage.get(stage_list[i], [])
+            nxt_jobs = jobs_by_stage.get(stage_list[i + 1], [])
+            for cur in cur_jobs:
+                for nxt in nxt_jobs:
+                    lines.append(f&#34;  {dot_id(cur.name)} -&gt; {dot_id(nxt.name)};&#34;)
+
+    lines.append(&#34;}&#34;)
+    return &#34;\n&#34;.join(lines)</code></pre>
+</details>
+<div class="desc"><p>Render a Graphviz DOT representation of the pipeline.</p></div>
+</dd>
 <dt id="bitrab.graph.render_pipeline_graph"><code class="name flex">
 <span>def <span class="ident">render_pipeline_graph</span></span>(<span>pipeline: PipelineConfig, fmt: str = 'text') ‑> str</span>
 </code></dt>
@@ -72,19 +207,72 @@ print(render_pipeline_graph(pipeline, fmt="dot"))
         A string representation of the pipeline graph.
     &#34;&#34;&#34;
     if fmt == &#34;dot&#34;:
-        return _render_dot(pipeline)
-    return _render_text(pipeline)</code></pre>
+        return render_dot(pipeline)
+    return render_text(pipeline)</code></pre>
 </details>
 <div class="desc"><p>Render the pipeline as a dependency graph.</p>
-<h2 id="args">Args</h2>
 <dl>
+<dt>Args</dt>
+<dt>-----=</dt>
 <dt><strong><code>pipeline</code></strong></dt>
 <dd>The pipeline configuration to render.</dd>
 <dt><strong><code>fmt</code></strong></dt>
 <dd>Output format — <code>"text"</code> (default) or <code>"dot"</code> (Graphviz).</dd>
 </dl>
-<h2 id="returns">Returns</h2>
-<p>A string representation of the pipeline graph.</p></div>
+<p>Returns
+-----=
+A string representation of the pipeline graph.</p></div>
+</dd>
+<dt id="bitrab.graph.render_text"><code class="name flex">
+<span>def <span class="ident">render_text</span></span>(<span>pipeline: PipelineConfig) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def render_text(pipeline: PipelineConfig) -&gt; str:
+    &#34;&#34;&#34;Render a human-readable stage/job tree with DAG dependency arrows.&#34;&#34;&#34;
+    lines: list[str] = []
+    jobs_by_stage = organize_jobs_by_stage(pipeline)
+    is_dag = has_dag_jobs(pipeline)
+    job_index: dict[str, JobConfig] = {j.name: j for j in pipeline.jobs}
+
+    lines.append(&#34;&#34;)
+    if is_dag:
+        lines.append(&#34;  Pipeline graph (DAG mode — jobs with needs: run out of stage order)&#34;)
+    else:
+        lines.append(&#34;  Pipeline graph (stage mode)&#34;)
+    lines.append(&#34;&#34;)
+
+    for i, stage in enumerate(pipeline.stages):
+        jobs = jobs_by_stage.get(stage, [])
+
+        # Stage header
+        lines.append(f&#34;  Stage: {stage}&#34;)
+        lines.append(f&#34;  {&#39;─&#39; * (len(stage) + 7)}&#34;)
+
+        if not jobs:
+            lines.append(&#34;    (empty — no jobs)&#34;)
+        else:
+            for job in jobs:
+                attrs = job_attrs(job)
+                attr_str = f&#34;  [{&#39;, &#39;.join(attrs)}]&#34; if attrs else &#34;&#34;
+                lines.append(f&#34;    • {job.name}{attr_str}&#34;)
+                if job.needs:
+                    for dep in job.needs:
+                        dep_job = job_index.get(dep)
+                        dep_stage = f&#34; (stage: {dep_job.stage})&#34; if dep_job and dep_job.stage != stage else &#34;&#34;
+                        lines.append(f&#34;        ↳ needs: {dep}{dep_stage}&#34;)
+
+        if i &lt; len(pipeline.stages) - 1:
+            lines.append(&#34;        ↓&#34;)
+        lines.append(&#34;&#34;)
+
+    append_legend(lines, is_dag, pipeline)
+    return &#34;\n&#34;.join(lines)</code></pre>
+</details>
+<div class="desc"><p>Render a human-readable stage/job tree with DAG dependency arrows.</p></div>
 </dd>
 </dl>
 </section>
@@ -103,7 +291,13 @@ print(render_pipeline_graph(pipeline, fmt="dot"))
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.graph.append_legend" href="#bitrab.graph.append_legend">append_legend</a></code></li>
+<li><code><a title="bitrab.graph.dot_id" href="#bitrab.graph.dot_id">dot_id</a></code></li>
+<li><code><a title="bitrab.graph.dot_job_attrs" href="#bitrab.graph.dot_job_attrs">dot_job_attrs</a></code></li>
+<li><code><a title="bitrab.graph.job_attrs" href="#bitrab.graph.job_attrs">job_attrs</a></code></li>
+<li><code><a title="bitrab.graph.render_dot" href="#bitrab.graph.render_dot">render_dot</a></code></li>
 <li><code><a title="bitrab.graph.render_pipeline_graph" href="#bitrab.graph.render_pipeline_graph">render_pipeline_graph</a></code></li>
+<li><code><a title="bitrab.graph.render_text" href="#bitrab.graph.render_text">render_text</a></code></li>
 </ul>
 </li>
 </ul>

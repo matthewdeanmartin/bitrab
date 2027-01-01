@@ -39,8 +39,8 @@ el.replaceWith(d);
 <p>TUI-aware pipeline orchestrator.</p>
 <p>Runs jobs in parallel via ProcessPoolExecutor, routing output through a
 multiprocessing.Manager().Queue() so the Textual app can display per-job logs.</p>
-<p>For CI mode (no TUI), jobs write to per-job log files and the files are printed
-to stdout after each stage completes.</p>
+<p>For CI mode (no TUI), jobs write to per-job log files and each file is printed
+to stdout when its job ends.</p>
 <p>Both modes are thin callback wrappers around :class:<code>StagePipelineRunner</code>.</p>
 </section>
 <section>
@@ -48,13 +48,181 @@ to stdout after each stage completes.</p>
 <section>
 </section>
 <section>
+<h2 class="section-title" id="header-functions">Functions</h2>
+<dl>
+<dt id="bitrab.tui.orchestrator.run_single_job_file"><code class="name flex">
+<span>def <span class="ident">run_single_job_file</span></span>(<span>job: JobConfig, executor: JobExecutor, job_dir: Path, log_path: Any = None) ‑> list[<a title="bitrab.execution.shell.RunResult" href="../execution/shell.html#bitrab.execution.shell.RunResult">RunResult</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_single_job_file(
+    job: JobConfig,
+    executor: JobExecutor,
+    job_dir: Path,
+    log_path: Any = None,
+) -&gt; list[RunResult]:
+    &#34;&#34;&#34;Worker function for CI mode: writes output to a file instead of a queue.&#34;&#34;&#34;
+    job_dir.mkdir(parents=True, exist_ok=True)
+    log_path = Path(log_path)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, &#34;w&#34;, encoding=&#34;utf-8&#34;) as fh:
+        ctx = executor.build_context(job, job_dir=job_dir, output_writer=fh)
+        executor.execute_job(ctx=ctx)
+    return executor.job_history</code></pre>
+</details>
+<div class="desc"><p>Worker function for CI mode: writes output to a file instead of a queue.</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.run_single_job_queued"><code class="name flex">
+<span>def <span class="ident">run_single_job_queued</span></span>(<span>job: JobConfig, executor: JobExecutor, job_dir: Path, output_queue: Any = None) ‑> list[<a title="bitrab.execution.shell.RunResult" href="../execution/shell.html#bitrab.execution.shell.RunResult">RunResult</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_single_job_queued(
+    job: JobConfig,
+    executor: JobExecutor,
+    job_dir: Path,
+    output_queue: Any = None,
+) -&gt; list[RunResult]:
+    &#34;&#34;&#34;Worker function: runs one job, writes all output to the shared queue.
+
+    Sends (job_name, text) tuples while running, then (job_name, None) as sentinel.
+    &#34;&#34;&#34;
+    writer = QueueWriter(output_queue, job.name)
+    try:
+        ctx = executor.build_context(job, job_dir=job_dir, output_writer=writer)
+        executor.execute_job(ctx=ctx)
+    finally:
+        output_queue.put((job.name, None))  # sentinel: job done
+    return executor.job_history</code></pre>
+</details>
+<div class="desc"><p>Worker function: runs one job, writes all output to the shared queue.</p>
+<p>Sends (job_name, text) tuples while running, then (job_name, None) as sentinel.</p></div>
+</dd>
+</dl>
 </section>
 <section>
 <h2 class="section-title" id="header-classes">Classes</h2>
 <dl>
+<dt id="bitrab.tui.orchestrator.CIFileCallbacks"><code class="flex name class">
+<span>class <span class="ident">CIFileCallbacks</span></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class CIFileCallbacks(PipelineCallbacks):
+    &#34;&#34;&#34;Callbacks that write job output to files and print each file when its job ends.
+
+    Jobs run at the same time but their logs never interleave.
+    &#34;&#34;&#34;
+
+    def __init__(self) -&gt; None:
+        self.log_paths: dict[str, Path] = {}
+        self.open_writers: dict[str, Any] = {}
+
+    def on_pipeline_start(self, pipeline: PipelineConfig, max_workers: int) -&gt; None:
+        safe_print(&#34;🚀 Starting pipeline (CI mode: each job&#39;s log is printed when it ends)&#34;)
+        safe_print(f&#34;📋 Stages: {&#39;, &#39;.join(pipeline.stages)}&#34;)
+
+    def on_pipeline_complete(self, success: bool) -&gt; None:
+        if success:
+            safe_print(&#34;\n🎉 Pipeline completed successfully!&#34;)
+
+    def on_stage_start(self, stage: str, jobs: list[JobConfig]) -&gt; None:
+        safe_print(f&#34;\n🎯 Stage: {stage} ({len(jobs)} job(s))&#34;)
+
+    def on_stage_skip(self, stage: str) -&gt; None:
+        safe_print(f&#34;⏭️  Skipping empty stage: {stage}&#34;)
+
+    def on_job_start(self, job: JobConfig) -&gt; None:
+        safe_print(f&#34;  ▶ {job.name}&#34;, flush=True)
+
+    def on_job_complete(self, outcome: JobOutcome) -&gt; None:
+        job = outcome.job
+        writer = self.open_writers.pop(job.name, None)
+        if writer is not None:
+            with contextlib.suppress(OSError):
+                writer.close()
+
+        if outcome.memoized:
+            status = &#34;↷&#34;
+        elif outcome.allowed_failure:
+            status = &#34;⚠️&#34;
+        else:
+            status = &#34;✅&#34; if outcome.success else &#34;❌&#34;
+        safe_print(f&#34;\n{&#39;=&#39; * 60}&#34;)
+        safe_print(f&#34;{status} Job: {job.name} (stage: {job.stage})&#34;)
+        safe_print(f&#34;{&#39;=&#39; * 60}&#34;)
+        log_path = self.log_paths.get(job.name)
+        if outcome.memoized:
+            safe_print(&#34;(cached — fingerprint unchanged, execution skipped)&#34;)
+        elif log_path is not None and log_path.exists():
+            safe_print(log_path.read_text(encoding=&#34;utf-8&#34;))
+        else:
+            safe_print(&#34;(no output)&#34;)
+        if outcome.error is not None:
+            safe_print(f&#34;{status} {outcome.error}&#34;)
+        sys.stdout.flush()
+
+    def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -&gt; None:
+        if any(not outcome.success for outcome in outcomes):
+            safe_print(f&#34;\n🛑 Failures in stage: {stage}&#34;)
+
+    def make_output_writer(self, job: JobConfig, job_dir: Path) -&gt; Any:
+        log_path = job_dir / &#34;output.log&#34;
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_paths[job.name] = log_path
+        writer = open(log_path, &#34;w&#34;, encoding=&#34;utf-8&#34;)  # noqa: SIM115  # pylint: disable=consider-using-with
+        self.open_writers[job.name] = writer
+        return writer
+
+    def get_worker_func(self) -&gt; WorkerFunc:
+        return run_single_job_file
+
+    def make_worker_args(self, job: JobConfig, job_dir: Path) -&gt; dict[str, Any]:
+        log_path = job_dir / &#34;output.log&#34;
+        self.log_paths[job.name] = log_path
+        return {&#34;log_path&#34;: str(log_path)}</code></pre>
+</details>
+<div class="desc"><p>Callbacks that write job output to files and print each file when its job ends.</p>
+<p>Jobs run at the same time but their logs never interleave.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></li>
+</ul>
+<h3>Inherited members</h3>
+<ul class="hlist">
+<li><code><b><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></b></code>:
+<ul class="hlist">
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.enrich_context" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.enrich_context">enrich_context</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func">get_worker_func</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled">is_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer">make_output_writer</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args">make_worker_args</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled">on_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete">on_job_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_start">on_job_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual">on_pipeline_awaiting_manual</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete">on_pipeline_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start">on_pipeline_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete">on_stage_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip">on_stage_skip</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start">on_stage_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.poll_during_parallel" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.poll_during_parallel">poll_during_parallel</a></code></li>
+</ul>
+</li>
+</ul>
+</dd>
 <dt id="bitrab.tui.orchestrator.QueueWriter"><code class="flex name class">
 <span>class <span class="ident">QueueWriter</span></span>
-<span>(</span><span>queue: Any, job_name: str)</span>
+<span>(</span><span>output_queue: Any, job_name: str)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -67,14 +235,14 @@ to stdout after each stage completes.</p>
     Must be at module level (not nested) to be picklable under spawn context.
     &#34;&#34;&#34;
 
-    def __init__(self, queue: Any, job_name: str) -&gt; None:
-        self._queue = queue
-        self._job_name = job_name
+    def __init__(self, output_queue: Any, job_name: str) -&gt; None:
+        self.queue = output_queue
+        self.job_name = job_name
 
     def write(self, s: str) -&gt; None:
         &#34;&#34;&#34;Write text to the queue.&#34;&#34;&#34;
         if s:
-            self._queue.put((self._job_name, s))
+            self.queue.put((self.job_name, s))
 
     def flush(self) -&gt; None:
         &#34;&#34;&#34;No-op flush to satisfy IO protocol.&#34;&#34;&#34;</code></pre>
@@ -107,15 +275,302 @@ to stdout after each stage completes.</p>
 <pre><code class="python">def write(self, s: str) -&gt; None:
     &#34;&#34;&#34;Write text to the queue.&#34;&#34;&#34;
     if s:
-        self._queue.put((self._job_name, s))</code></pre>
+        self.queue.put((self.job_name, s))</code></pre>
 </details>
 <div class="desc"><p>Write text to the queue.</p></div>
 </dd>
 </dl>
 </dd>
+<dt id="bitrab.tui.orchestrator.TUICallbacks"><code class="flex name class">
+<span>class <span class="ident">TUICallbacks</span></span>
+<span>(</span><span>app: PipelineApp,<br>output_queue: Any,<br>cancel_event: threading.Event,<br>backend_label: str = '')</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">class TUICallbacks(PipelineCallbacks):
+    &#34;&#34;&#34;Callbacks that route status updates to the Textual app.&#34;&#34;&#34;
+
+    def __init__(
+        self,
+        app: PipelineApp,
+        output_queue: Any,
+        cancel_event: threading.Event,
+        backend_label: str = &#34;&#34;,
+    ) -&gt; None:
+        self.app = app
+        self.output_queue = output_queue
+        self.cancel_event = cancel_event
+        self.backend_label = backend_label
+        self.active_jobs: set[str] = set()
+        self.serial_drain_stop: threading.Event | None = None
+        self.serial_drain_thread: threading.Thread | None = None
+
+    def on_stage_start(self, stage: str, jobs: list[JobConfig]) -&gt; None:
+        self.app.call_from_thread(self.app.update_stage_status, stage, len(jobs), self.backend_label)
+
+    def on_job_start(self, job: JobConfig) -&gt; None:
+        from bitrab.tui.app import JobStatusChanged
+
+        self.app.call_from_thread(self.app.post_message, JobStatusChanged(job.name, &#34;running&#34;))
+        self.active_jobs.add(job.name)
+        self.start_serial_drain()
+
+    def start_serial_drain(self) -&gt; None:
+        &#34;&#34;&#34;Start a background thread that continuously drains the output queue.
+
+        Only one drain thread runs at a time; starting a second is a no-op.
+        Used during serial job execution where poll_during_parallel is never called.
+        &#34;&#34;&#34;
+        if self.serial_drain_thread is not None and self.serial_drain_thread.is_alive():
+            return
+        self.serial_drain_stop = threading.Event()
+        stop = self.serial_drain_stop
+
+        def drain_loop() -&gt; None:
+            from bitrab.tui.app import JobOutput
+
+            while not stop.is_set():
+                try:
+                    while True:
+                        job_name, text = self.output_queue.get(timeout=0.02)
+                        if text is not None:
+                            self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+                except Empty:
+                    pass
+                except RuntimeError:
+                    return  # the app has been closed
+
+        self.serial_drain_thread = threading.Thread(target=drain_loop, daemon=True)
+        self.serial_drain_thread.start()
+
+    def stop_serial_drain(self) -&gt; None:
+        if self.serial_drain_stop is not None:
+            self.serial_drain_stop.set()
+        if self.serial_drain_thread is not None:
+            self.serial_drain_thread.join(timeout=0.5)
+        self.serial_drain_stop = None
+        self.serial_drain_thread = None
+
+    def on_job_complete(self, outcome: JobOutcome) -&gt; None:
+        from bitrab.tui.app import JobStatusChanged
+
+        self.stop_serial_drain()
+        if outcome.memoized:
+            status = &#34;cached&#34;
+        elif outcome.allowed_failure:
+            status = &#34;warned&#34;
+        elif outcome.success:
+            status = &#34;success&#34;
+        else:
+            status = &#34;failed&#34;
+        self.app.call_from_thread(self.app.post_message, JobStatusChanged(outcome.job.name, status))
+
+    def on_pipeline_awaiting_manual(self) -&gt; None:
+        self.app.call_from_thread(self.app.on_pipeline_awaiting_manual)
+
+    def on_pipeline_complete(self, success: bool) -&gt; None:
+        if self.cancel_event.is_set():
+            self.app.call_from_thread(self.app.on_pipeline_cancelled)
+        else:
+            self.app.call_from_thread(self.app.on_pipeline_complete, success)
+
+    def on_cancelled(self) -&gt; None:
+        self.app.call_from_thread(self.app.on_pipeline_cancelled)
+
+    def is_cancelled(self) -&gt; bool:
+        return self.cancel_event.is_set()
+
+    def make_output_writer(self, job: JobConfig, job_dir: Path) -&gt; TextWriter | None:
+        return QueueWriter(self.output_queue, job.name)
+
+    def get_worker_func(self) -&gt; WorkerFunc:
+        return run_single_job_queued
+
+    def make_worker_args(self, job: JobConfig, job_dir: Path) -&gt; dict[str, Any]:
+        return {&#34;output_queue&#34;: self.output_queue}
+
+    def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -&gt; None:
+        # Drain any remaining queue items after serial execution
+        self.drain_remaining()
+
+    def poll_during_parallel(self, futures: dict[Any, JobConfig]) -&gt; None:
+        &#34;&#34;&#34;Drain the output queue while parallel futures are running.
+
+        Bounded in time: a job that never stops printing must not keep the
+        scheduler from noticing that other jobs are done.
+        &#34;&#34;&#34;
+        from bitrab.tui.app import JobOutput
+
+        stop_at = time.monotonic() + 0.1
+        try:
+            while time.monotonic() &lt; stop_at:
+                job_name, text = self.output_queue.get(timeout=0.02)
+                if text is None:
+                    self.active_jobs.discard(job_name)
+                else:
+                    self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+        except Empty:
+            pass
+
+    def drain_remaining(self) -&gt; None:
+        &#34;&#34;&#34;Drain any remaining items from the output queue.&#34;&#34;&#34;
+        from bitrab.tui.app import JobOutput
+
+        while True:
+            try:
+                job_name, text = self.output_queue.get_nowait()
+                if text is not None:
+                    self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+            except Empty:
+                break</code></pre>
+</details>
+<div class="desc"><p>Callbacks that route status updates to the Textual app.</p></div>
+<h3>Ancestors</h3>
+<ul class="hlist">
+<li><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></li>
+</ul>
+<h3>Methods</h3>
+<dl>
+<dt id="bitrab.tui.orchestrator.TUICallbacks.drain_remaining"><code class="name flex">
+<span>def <span class="ident">drain_remaining</span></span>(<span>self) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def drain_remaining(self) -&gt; None:
+    &#34;&#34;&#34;Drain any remaining items from the output queue.&#34;&#34;&#34;
+    from bitrab.tui.app import JobOutput
+
+    while True:
+        try:
+            job_name, text = self.output_queue.get_nowait()
+            if text is not None:
+                self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+        except Empty:
+            break</code></pre>
+</details>
+<div class="desc"><p>Drain any remaining items from the output queue.</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.TUICallbacks.poll_during_parallel"><code class="name flex">
+<span>def <span class="ident">poll_during_parallel</span></span>(<span>self, futures: dict[Any, JobConfig]) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def poll_during_parallel(self, futures: dict[Any, JobConfig]) -&gt; None:
+    &#34;&#34;&#34;Drain the output queue while parallel futures are running.
+
+    Bounded in time: a job that never stops printing must not keep the
+    scheduler from noticing that other jobs are done.
+    &#34;&#34;&#34;
+    from bitrab.tui.app import JobOutput
+
+    stop_at = time.monotonic() + 0.1
+    try:
+        while time.monotonic() &lt; stop_at:
+            job_name, text = self.output_queue.get(timeout=0.02)
+            if text is None:
+                self.active_jobs.discard(job_name)
+            else:
+                self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+    except Empty:
+        pass</code></pre>
+</details>
+<div class="desc"><p>Drain the output queue while parallel futures are running.</p>
+<p>Bounded in time: a job that never stops printing must not keep the
+scheduler from noticing that other jobs are done.</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.TUICallbacks.start_serial_drain"><code class="name flex">
+<span>def <span class="ident">start_serial_drain</span></span>(<span>self) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def start_serial_drain(self) -&gt; None:
+    &#34;&#34;&#34;Start a background thread that continuously drains the output queue.
+
+    Only one drain thread runs at a time; starting a second is a no-op.
+    Used during serial job execution where poll_during_parallel is never called.
+    &#34;&#34;&#34;
+    if self.serial_drain_thread is not None and self.serial_drain_thread.is_alive():
+        return
+    self.serial_drain_stop = threading.Event()
+    stop = self.serial_drain_stop
+
+    def drain_loop() -&gt; None:
+        from bitrab.tui.app import JobOutput
+
+        while not stop.is_set():
+            try:
+                while True:
+                    job_name, text = self.output_queue.get(timeout=0.02)
+                    if text is not None:
+                        self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
+            except Empty:
+                pass
+            except RuntimeError:
+                return  # the app has been closed
+
+    self.serial_drain_thread = threading.Thread(target=drain_loop, daemon=True)
+    self.serial_drain_thread.start()</code></pre>
+</details>
+<div class="desc"><p>Start a background thread that continuously drains the output queue.</p>
+<p>Only one drain thread runs at a time; starting a second is a no-op.
+Used during serial job execution where poll_during_parallel is never called.</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.TUICallbacks.stop_serial_drain"><code class="name flex">
+<span>def <span class="ident">stop_serial_drain</span></span>(<span>self) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def stop_serial_drain(self) -&gt; None:
+    if self.serial_drain_stop is not None:
+        self.serial_drain_stop.set()
+    if self.serial_drain_thread is not None:
+        self.serial_drain_thread.join(timeout=0.5)
+    self.serial_drain_stop = None
+    self.serial_drain_thread = None</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+</dl>
+<h3>Inherited members</h3>
+<ul class="hlist">
+<li><code><b><a title="bitrab.execution.stage_runner.PipelineCallbacks" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks">PipelineCallbacks</a></b></code>:
+<ul class="hlist">
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.enrich_context" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.enrich_context">enrich_context</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.get_worker_func">get_worker_func</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.is_cancelled">is_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_output_writer">make_output_writer</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.make_worker_args">make_worker_args</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_cancelled">on_cancelled</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_complete">on_job_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_job_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_job_start">on_job_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_awaiting_manual">on_pipeline_awaiting_manual</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_complete">on_pipeline_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_pipeline_start">on_pipeline_start</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_complete">on_stage_complete</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_skip">on_stage_skip</a></code></li>
+<li><code><a title="bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start" href="../execution/stage_runner.html#bitrab.execution.stage_runner.PipelineCallbacks.on_stage_start">on_stage_start</a></code></li>
+</ul>
+</li>
+</ul>
+</dd>
 <dt id="bitrab.tui.orchestrator.TUIOrchestrator"><code class="flex name class">
 <span>class <span class="ident">TUIOrchestrator</span></span>
-<span>(</span><span>job_executor: JobExecutor,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None)</span>
+<span>(</span><span>job_executor: JobExecutor,<br>maximum_degree_of_parallelism: int | None = None,<br>mp_ctx: Any = None,<br>mutation_config: MutationConfig | None = None,<br>parallel_backend: ParallelBackendConfig | None = None,<br>worktree_config: WorktreeConfig | None = None,<br>fingerprints: FingerprintManager | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -138,65 +593,54 @@ to stdout after each stage completes.</p>
         mutation_config: MutationConfig | None = None,
         parallel_backend: ParallelBackendConfig | None = None,
         worktree_config: WorktreeConfig | None = None,
+        fingerprints: FingerprintManager | None = None,
     ) -&gt; None:
         self.job_executor = job_executor
+        self.fingerprints = fingerprints
         cpu_cnt = os.cpu_count() or 1
         self.maximum_degree_of_parallelism = (
             cpu_cnt if maximum_degree_of_parallelism is None else max(1, maximum_degree_of_parallelism)
         )
         if mp_ctx is None:
-            if sys.platform == &#34;win32&#34;:
-                mp_ctx = mp.get_context(&#34;spawn&#34;)
-            else:
-                mp_ctx = mp.get_context(&#34;spawn&#34;)
-        self._mp_ctx = mp_ctx
-        self._mutation_config = mutation_config or MutationConfig()
-        self._parallel_backend = parallel_backend or ParallelBackendConfig()
-        self._worktree_config = worktree_config or WorktreeConfig()
+            mp_ctx = mp.get_context(&#34;spawn&#34;)
+        self.mp_ctx = mp_ctx
+        self.mutation_config = mutation_config or MutationConfig()
+        self.parallel_backend = parallel_backend or ParallelBackendConfig()
+        self.worktree_config = worktree_config or WorktreeConfig()
 
         # Cancel/control state
-        self._cancel_event: threading.Event = threading.Event()
-        # job_name -&gt; worker OS PID (populated via Manager().dict() in parallel path)
-        self._worker_pids: dict[str, int] = {}
+        self.cancel_event: threading.Event = threading.Event()
         # Structured event collector (populated per execution)
-        self._event_collector: EventCollector | None = None
+        self.event_collector_instance: EventCollector | None = None
 
     @property
     def event_collector(self) -&gt; EventCollector | None:
         &#34;&#34;&#34;Access the structured event collector from the last execution.&#34;&#34;&#34;
-        return self._event_collector
+        return self.event_collector_instance
 
     def is_running(self) -&gt; bool:
         &#34;&#34;&#34;Return True if the pipeline is actively running (not cancelled, not done).&#34;&#34;&#34;
-        return not self._cancel_event.is_set()
+        return not self.cancel_event.is_set()
 
     def reset(self) -&gt; None:
         &#34;&#34;&#34;Reset orchestrator state for a fresh pipeline run.&#34;&#34;&#34;
-        self._cancel_event.clear()
-        self._worker_pids = {}
+        self.cancel_event.clear()
+        self.job_executor.cancelled_jobs = {}
 
     def cancel_pipeline(self) -&gt; None:
         &#34;&#34;&#34;Signal the pipeline to stop after the current stage completes.&#34;&#34;&#34;
-        self._cancel_event.set()
+        self.cancel_event.set()
 
     def cancel_job(self, job_name: str) -&gt; None:
-        &#34;&#34;&#34;Best-effort: send SIGTERM/taskkill to the worker process running job_name.&#34;&#34;&#34;
-        pid = self._worker_pids.get(job_name)
-        if pid is None:
-            return
-        try:
-            if sys.platform == &#34;win32&#34;:
-                subprocess.run([&#34;taskkill&#34;, &#34;/F&#34;, &#34;/PID&#34;, str(pid)], check=False, capture_output=True)  # nosec
-            else:
-                os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+        &#34;&#34;&#34;Ask one running job to stop, along with everything it started.&#34;&#34;&#34;
+        self.job_executor.cancelled_jobs[job_name] = True
 
     def run_job_inline(self, job: JobConfig, app: PipelineApp) -&gt; None:
         &#34;&#34;&#34;Run a single job inline in the calling thread (for restart-job).&#34;&#34;&#34;
         from bitrab.tui.app import JobOutput, JobStatusChanged
 
-        output_queue: Any = _queue.Queue()
+        self.job_executor.cancelled_jobs.pop(job.name, None)
+        output_queue: Any = queue.Queue()
         job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / sanitize_job_name(job.name)
         job_dir.mkdir(parents=True, exist_ok=True)
         app.call_from_thread(app.post_message, JobStatusChanged(job.name, &#34;running&#34;))
@@ -204,7 +648,7 @@ to stdout after each stage completes.</p>
 
         stop_drain = threading.Event()
 
-        def _drain_loop() -&gt; None:
+        def drain_loop() -&gt; None:
             while not stop_drain.is_set():
                 try:
                     while True:
@@ -214,7 +658,7 @@ to stdout after each stage completes.</p>
                 except Empty:
                     pass
 
-        drain_thread = threading.Thread(target=_drain_loop, daemon=True)
+        drain_thread = threading.Thread(target=drain_loop, daemon=True)
         drain_thread.start()
 
         try:
@@ -226,24 +670,32 @@ to stdout after each stage completes.</p>
         finally:
             stop_drain.set()
             drain_thread.join(timeout=0.5)
-            self._drain_queue_sync(output_queue, app, JobOutput)
+            self.drain_queue_sync(output_queue, app, JobOutput)
+
+    def prepare_for_tui(self) -&gt; None:
+        &#34;&#34;&#34;Start multiprocessing&#39;s helper process.  Must be called before the app runs.
+
+        On POSIX, starting worker processes needs this helper, and starting the helper
+        needs a real ``sys.stderr``.  Textual replaces that with an object that has no
+        file descriptor, so doing it later fails.
+        &#34;&#34;&#34;
+        if sys.platform != &#34;win32&#34; and self.parallel_backend.backend == &#34;process&#34;:
+            resource_tracker.ensure_running()
 
     def execute_pipeline_tui(self, pipeline: PipelineConfig, app: PipelineApp) -&gt; None:
         &#34;&#34;&#34;Execute pipeline with live output routed to Textual TUI.&#34;&#34;&#34;
-        use_threads = self._parallel_backend.backend == &#34;thread&#34;
+        use_threads = self.parallel_backend.backend == &#34;thread&#34;
 
         if use_threads:
             # Threads share memory — a plain queue.Queue avoids the Manager
             # process hop and gives lower-latency streaming to the TUI.
-            output_queue: Any = _queue.Queue()
-            worker_pids: Any = {}
+            output_queue: Any = queue.Queue()
+            self.job_executor.cancelled_jobs = {}
             mgr = None
         else:
-            mgr = self._mp_ctx.Manager()
+            mgr = self.mp_ctx.Manager()
             output_queue = mgr.Queue()
-            worker_pids = mgr.dict()
-
-        self._worker_pids = worker_pids
+            self.job_executor.cancelled_jobs = mgr.dict()
 
         mdop = self.maximum_degree_of_parallelism
         if mdop == 1:
@@ -253,54 +705,60 @@ to stdout after each stage completes.</p>
         else:
             backend_label = f&#34;processes × {mdop}&#34;
 
-        tui_callbacks = _TUICallbacks(app, output_queue, worker_pids, self._cancel_event, backend_label)
-        self._event_collector = EventCollector(inner=tui_callbacks)
+        tui_callbacks = TUICallbacks(app, output_queue, self.cancel_event, backend_label)
+        self.event_collector_instance = EventCollector(inner=tui_callbacks)
 
         try:
             runner = StagePipelineRunner(
                 job_executor=self.job_executor,
-                callbacks=self._event_collector,
+                callbacks=self.event_collector_instance,
                 maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-                mp_ctx=self._mp_ctx,
-                mutation_config=self._mutation_config,
-                parallel_backend=self._parallel_backend,
-                worktree_config=self._worktree_config,
+                mp_ctx=self.mp_ctx,
+                mutation_config=self.mutation_config,
+                parallel_backend=self.parallel_backend,
+                worktree_config=self.worktree_config,
+                fingerprints=self.fingerprints,
             )
             runner.execute_pipeline(pipeline)
         finally:
             if mgr is not None:
+                # The proxies die with the manager; restarting a single job still works.
+                self.job_executor.cancelled_jobs = {}
                 mgr.shutdown()
 
     def execute_pipeline_ci(self, pipeline: PipelineConfig) -&gt; None:
         &#34;&#34;&#34;Execute pipeline in CI mode: jobs write to files, printed when done.&#34;&#34;&#34;
-        ci_callbacks = _CIFileCallbacks()
-        self._event_collector = EventCollector(inner=ci_callbacks)
+        ci_callbacks = CIFileCallbacks()
+        self.event_collector_instance = EventCollector(inner=ci_callbacks)
         runner = StagePipelineRunner(
             job_executor=self.job_executor,
-            callbacks=self._event_collector,
+            callbacks=self.event_collector_instance,
             maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-            mp_ctx=self._mp_ctx,
-            mutation_config=self._mutation_config,
-            parallel_backend=self._parallel_backend,
-            worktree_config=self._worktree_config,
+            mp_ctx=self.mp_ctx,
+            mutation_config=self.mutation_config,
+            parallel_backend=self.parallel_backend,
+            worktree_config=self.worktree_config,
+            fingerprints=self.fingerprints,
         )
-        runner.execute_pipeline(pipeline)
-        summary = self._event_collector.summary()
-        print(summary.format_text())
+        try:
+            runner.execute_pipeline(pipeline)
+        finally:
+            safe_print(self.event_collector_instance.summary().format_text())
 
-    def _drain_queue_sync(self, queue: Any, app: PipelineApp, job_output_cls: Any) -&gt; None:
+    def drain_queue_sync(self, output_queue: Any, app: PipelineApp, job_output_cls: Any) -&gt; None:
         &#34;&#34;&#34;Drain remaining items from queue after single-job inline execution.&#34;&#34;&#34;
         while True:
             try:
-                job_name, text = queue.get_nowait()
+                job_name, text = output_queue.get_nowait()
                 if text is not None:
                     app.call_from_thread(app.post_message, job_output_cls(job_name, text))
             except Empty:
                 break</code></pre>
 </details>
 <div class="desc"><p>Pipeline orchestrator that feeds output to the Textual TUI or CI log files.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>job_executor</code></strong></dt>
 <dd>The JobExecutor used to run individual jobs.</dd>
 <dt><strong><code>maximum_degree_of_parallelism</code></strong></dt>
@@ -317,7 +775,7 @@ to stdout after each stage completes.</p>
 <pre><code class="python">@property
 def event_collector(self) -&gt; EventCollector | None:
     &#34;&#34;&#34;Access the structured event collector from the last execution.&#34;&#34;&#34;
-    return self._event_collector</code></pre>
+    return self.event_collector_instance</code></pre>
 </details>
 <div class="desc"><p>Access the structured event collector from the last execution.</p></div>
 </dd>
@@ -333,19 +791,10 @@ def event_collector(self) -&gt; EventCollector | None:
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def cancel_job(self, job_name: str) -&gt; None:
-    &#34;&#34;&#34;Best-effort: send SIGTERM/taskkill to the worker process running job_name.&#34;&#34;&#34;
-    pid = self._worker_pids.get(job_name)
-    if pid is None:
-        return
-    try:
-        if sys.platform == &#34;win32&#34;:
-            subprocess.run([&#34;taskkill&#34;, &#34;/F&#34;, &#34;/PID&#34;, str(pid)], check=False, capture_output=True)  # nosec
-        else:
-            os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass</code></pre>
+    &#34;&#34;&#34;Ask one running job to stop, along with everything it started.&#34;&#34;&#34;
+    self.job_executor.cancelled_jobs[job_name] = True</code></pre>
 </details>
-<div class="desc"><p>Best-effort: send SIGTERM/taskkill to the worker process running job_name.</p></div>
+<div class="desc"><p>Ask one running job to stop, along with everything it started.</p></div>
 </dd>
 <dt id="bitrab.tui.orchestrator.TUIOrchestrator.cancel_pipeline"><code class="name flex">
 <span>def <span class="ident">cancel_pipeline</span></span>(<span>self) ‑> None</span>
@@ -357,9 +806,29 @@ def event_collector(self) -&gt; EventCollector | None:
 </summary>
 <pre><code class="python">def cancel_pipeline(self) -&gt; None:
     &#34;&#34;&#34;Signal the pipeline to stop after the current stage completes.&#34;&#34;&#34;
-    self._cancel_event.set()</code></pre>
+    self.cancel_event.set()</code></pre>
 </details>
 <div class="desc"><p>Signal the pipeline to stop after the current stage completes.</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.TUIOrchestrator.drain_queue_sync"><code class="name flex">
+<span>def <span class="ident">drain_queue_sync</span></span>(<span>self, output_queue: Any, app: PipelineApp, job_output_cls: Any) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def drain_queue_sync(self, output_queue: Any, app: PipelineApp, job_output_cls: Any) -&gt; None:
+    &#34;&#34;&#34;Drain remaining items from queue after single-job inline execution.&#34;&#34;&#34;
+    while True:
+        try:
+            job_name, text = output_queue.get_nowait()
+            if text is not None:
+                app.call_from_thread(app.post_message, job_output_cls(job_name, text))
+        except Empty:
+            break</code></pre>
+</details>
+<div class="desc"><p>Drain remaining items from queue after single-job inline execution.</p></div>
 </dd>
 <dt id="bitrab.tui.orchestrator.TUIOrchestrator.execute_pipeline_ci"><code class="name flex">
 <span>def <span class="ident">execute_pipeline_ci</span></span>(<span>self, pipeline: PipelineConfig) ‑> None</span>
@@ -371,20 +840,22 @@ def event_collector(self) -&gt; EventCollector | None:
 </summary>
 <pre><code class="python">def execute_pipeline_ci(self, pipeline: PipelineConfig) -&gt; None:
     &#34;&#34;&#34;Execute pipeline in CI mode: jobs write to files, printed when done.&#34;&#34;&#34;
-    ci_callbacks = _CIFileCallbacks()
-    self._event_collector = EventCollector(inner=ci_callbacks)
+    ci_callbacks = CIFileCallbacks()
+    self.event_collector_instance = EventCollector(inner=ci_callbacks)
     runner = StagePipelineRunner(
         job_executor=self.job_executor,
-        callbacks=self._event_collector,
+        callbacks=self.event_collector_instance,
         maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-        mp_ctx=self._mp_ctx,
-        mutation_config=self._mutation_config,
-        parallel_backend=self._parallel_backend,
-        worktree_config=self._worktree_config,
+        mp_ctx=self.mp_ctx,
+        mutation_config=self.mutation_config,
+        parallel_backend=self.parallel_backend,
+        worktree_config=self.worktree_config,
+        fingerprints=self.fingerprints,
     )
-    runner.execute_pipeline(pipeline)
-    summary = self._event_collector.summary()
-    print(summary.format_text())</code></pre>
+    try:
+        runner.execute_pipeline(pipeline)
+    finally:
+        safe_print(self.event_collector_instance.summary().format_text())</code></pre>
 </details>
 <div class="desc"><p>Execute pipeline in CI mode: jobs write to files, printed when done.</p></div>
 </dd>
@@ -398,20 +869,18 @@ def event_collector(self) -&gt; EventCollector | None:
 </summary>
 <pre><code class="python">def execute_pipeline_tui(self, pipeline: PipelineConfig, app: PipelineApp) -&gt; None:
     &#34;&#34;&#34;Execute pipeline with live output routed to Textual TUI.&#34;&#34;&#34;
-    use_threads = self._parallel_backend.backend == &#34;thread&#34;
+    use_threads = self.parallel_backend.backend == &#34;thread&#34;
 
     if use_threads:
         # Threads share memory — a plain queue.Queue avoids the Manager
         # process hop and gives lower-latency streaming to the TUI.
-        output_queue: Any = _queue.Queue()
-        worker_pids: Any = {}
+        output_queue: Any = queue.Queue()
+        self.job_executor.cancelled_jobs = {}
         mgr = None
     else:
-        mgr = self._mp_ctx.Manager()
+        mgr = self.mp_ctx.Manager()
         output_queue = mgr.Queue()
-        worker_pids = mgr.dict()
-
-    self._worker_pids = worker_pids
+        self.job_executor.cancelled_jobs = mgr.dict()
 
     mdop = self.maximum_degree_of_parallelism
     if mdop == 1:
@@ -421,22 +890,25 @@ def event_collector(self) -&gt; EventCollector | None:
     else:
         backend_label = f&#34;processes × {mdop}&#34;
 
-    tui_callbacks = _TUICallbacks(app, output_queue, worker_pids, self._cancel_event, backend_label)
-    self._event_collector = EventCollector(inner=tui_callbacks)
+    tui_callbacks = TUICallbacks(app, output_queue, self.cancel_event, backend_label)
+    self.event_collector_instance = EventCollector(inner=tui_callbacks)
 
     try:
         runner = StagePipelineRunner(
             job_executor=self.job_executor,
-            callbacks=self._event_collector,
+            callbacks=self.event_collector_instance,
             maximum_degree_of_parallelism=self.maximum_degree_of_parallelism,
-            mp_ctx=self._mp_ctx,
-            mutation_config=self._mutation_config,
-            parallel_backend=self._parallel_backend,
-            worktree_config=self._worktree_config,
+            mp_ctx=self.mp_ctx,
+            mutation_config=self.mutation_config,
+            parallel_backend=self.parallel_backend,
+            worktree_config=self.worktree_config,
+            fingerprints=self.fingerprints,
         )
         runner.execute_pipeline(pipeline)
     finally:
         if mgr is not None:
+            # The proxies die with the manager; restarting a single job still works.
+            self.job_executor.cancelled_jobs = {}
             mgr.shutdown()</code></pre>
 </details>
 <div class="desc"><p>Execute pipeline with live output routed to Textual TUI.</p></div>
@@ -451,9 +923,34 @@ def event_collector(self) -&gt; EventCollector | None:
 </summary>
 <pre><code class="python">def is_running(self) -&gt; bool:
     &#34;&#34;&#34;Return True if the pipeline is actively running (not cancelled, not done).&#34;&#34;&#34;
-    return not self._cancel_event.is_set()</code></pre>
+    return not self.cancel_event.is_set()</code></pre>
 </details>
 <div class="desc"><p>Return True if the pipeline is actively running (not cancelled, not done).</p></div>
+</dd>
+<dt id="bitrab.tui.orchestrator.TUIOrchestrator.prepare_for_tui"><code class="name flex">
+<span>def <span class="ident">prepare_for_tui</span></span>(<span>self) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def prepare_for_tui(self) -&gt; None:
+    &#34;&#34;&#34;Start multiprocessing&#39;s helper process.  Must be called before the app runs.
+
+    On POSIX, starting worker processes needs this helper, and starting the helper
+    needs a real ``sys.stderr``.  Textual replaces that with an object that has no
+    file descriptor, so doing it later fails.
+    &#34;&#34;&#34;
+    if sys.platform != &#34;win32&#34; and self.parallel_backend.backend == &#34;process&#34;:
+        resource_tracker.ensure_running()</code></pre>
+</details>
+<div class="desc"><p>Start multiprocessing's helper process.
+Must be called before the app runs.</p>
+<p>On POSIX, starting worker processes needs this helper, and starting the helper
+needs a real <code>sys.stderr</code>.
+Textual replaces that with an object that has no
+file descriptor, so doing it later fails.</p></div>
 </dd>
 <dt id="bitrab.tui.orchestrator.TUIOrchestrator.reset"><code class="name flex">
 <span>def <span class="ident">reset</span></span>(<span>self) ‑> None</span>
@@ -465,8 +962,8 @@ def event_collector(self) -&gt; EventCollector | None:
 </summary>
 <pre><code class="python">def reset(self) -&gt; None:
     &#34;&#34;&#34;Reset orchestrator state for a fresh pipeline run.&#34;&#34;&#34;
-    self._cancel_event.clear()
-    self._worker_pids = {}</code></pre>
+    self.cancel_event.clear()
+    self.job_executor.cancelled_jobs = {}</code></pre>
 </details>
 <div class="desc"><p>Reset orchestrator state for a fresh pipeline run.</p></div>
 </dd>
@@ -482,7 +979,8 @@ def event_collector(self) -&gt; EventCollector | None:
     &#34;&#34;&#34;Run a single job inline in the calling thread (for restart-job).&#34;&#34;&#34;
     from bitrab.tui.app import JobOutput, JobStatusChanged
 
-    output_queue: Any = _queue.Queue()
+    self.job_executor.cancelled_jobs.pop(job.name, None)
+    output_queue: Any = queue.Queue()
     job_dir = self.job_executor.project_dir / &#34;.bitrab&#34; / sanitize_job_name(job.name)
     job_dir.mkdir(parents=True, exist_ok=True)
     app.call_from_thread(app.post_message, JobStatusChanged(job.name, &#34;running&#34;))
@@ -490,7 +988,7 @@ def event_collector(self) -&gt; EventCollector | None:
 
     stop_drain = threading.Event()
 
-    def _drain_loop() -&gt; None:
+    def drain_loop() -&gt; None:
         while not stop_drain.is_set():
             try:
                 while True:
@@ -500,7 +998,7 @@ def event_collector(self) -&gt; EventCollector | None:
             except Empty:
                 pass
 
-    drain_thread = threading.Thread(target=_drain_loop, daemon=True)
+    drain_thread = threading.Thread(target=drain_loop, daemon=True)
     drain_thread.start()
 
     try:
@@ -512,7 +1010,7 @@ def event_collector(self) -&gt; EventCollector | None:
     finally:
         stop_drain.set()
         drain_thread.join(timeout=0.5)
-        self._drain_queue_sync(output_queue, app, JobOutput)</code></pre>
+        self.drain_queue_sync(output_queue, app, JobOutput)</code></pre>
 </details>
 <div class="desc"><p>Run a single job inline in the calling thread (for restart-job).</p></div>
 </dd>
@@ -531,8 +1029,17 @@ def event_collector(self) -&gt; EventCollector | None:
 <li><code><a title="bitrab.tui" href="index.html">bitrab.tui</a></code></li>
 </ul>
 </li>
+<li><h3><a href="#header-functions">Functions</a></h3>
+<ul class="">
+<li><code><a title="bitrab.tui.orchestrator.run_single_job_file" href="#bitrab.tui.orchestrator.run_single_job_file">run_single_job_file</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.run_single_job_queued" href="#bitrab.tui.orchestrator.run_single_job_queued">run_single_job_queued</a></code></li>
+</ul>
+</li>
 <li><h3><a href="#header-classes">Classes</a></h3>
 <ul>
+<li>
+<h4><code><a title="bitrab.tui.orchestrator.CIFileCallbacks" href="#bitrab.tui.orchestrator.CIFileCallbacks">CIFileCallbacks</a></code></h4>
+</li>
 <li>
 <h4><code><a title="bitrab.tui.orchestrator.QueueWriter" href="#bitrab.tui.orchestrator.QueueWriter">QueueWriter</a></code></h4>
 <ul class="">
@@ -541,14 +1048,25 @@ def event_collector(self) -&gt; EventCollector | None:
 </ul>
 </li>
 <li>
+<h4><code><a title="bitrab.tui.orchestrator.TUICallbacks" href="#bitrab.tui.orchestrator.TUICallbacks">TUICallbacks</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.tui.orchestrator.TUICallbacks.drain_remaining" href="#bitrab.tui.orchestrator.TUICallbacks.drain_remaining">drain_remaining</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.TUICallbacks.poll_during_parallel" href="#bitrab.tui.orchestrator.TUICallbacks.poll_during_parallel">poll_during_parallel</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.TUICallbacks.start_serial_drain" href="#bitrab.tui.orchestrator.TUICallbacks.start_serial_drain">start_serial_drain</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.TUICallbacks.stop_serial_drain" href="#bitrab.tui.orchestrator.TUICallbacks.stop_serial_drain">stop_serial_drain</a></code></li>
+</ul>
+</li>
+<li>
 <h4><code><a title="bitrab.tui.orchestrator.TUIOrchestrator" href="#bitrab.tui.orchestrator.TUIOrchestrator">TUIOrchestrator</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.cancel_job" href="#bitrab.tui.orchestrator.TUIOrchestrator.cancel_job">cancel_job</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.cancel_pipeline" href="#bitrab.tui.orchestrator.TUIOrchestrator.cancel_pipeline">cancel_pipeline</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.drain_queue_sync" href="#bitrab.tui.orchestrator.TUIOrchestrator.drain_queue_sync">drain_queue_sync</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.event_collector" href="#bitrab.tui.orchestrator.TUIOrchestrator.event_collector">event_collector</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.execute_pipeline_ci" href="#bitrab.tui.orchestrator.TUIOrchestrator.execute_pipeline_ci">execute_pipeline_ci</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.execute_pipeline_tui" href="#bitrab.tui.orchestrator.TUIOrchestrator.execute_pipeline_tui">execute_pipeline_tui</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.is_running" href="#bitrab.tui.orchestrator.TUIOrchestrator.is_running">is_running</a></code></li>
+<li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.prepare_for_tui" href="#bitrab.tui.orchestrator.TUIOrchestrator.prepare_for_tui">prepare_for_tui</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.reset" href="#bitrab.tui.orchestrator.TUIOrchestrator.reset">reset</a></code></li>
 <li><code><a title="bitrab.tui.orchestrator.TUIOrchestrator.run_job_inline" href="#bitrab.tui.orchestrator.TUIOrchestrator.run_job_inline">run_job_inline</a></code></li>
 </ul>

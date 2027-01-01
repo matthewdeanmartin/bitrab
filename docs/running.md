@@ -30,15 +30,65 @@ bitrab run --dry-run
 
 Dry run shows what would execute without launching job scripts.[^cli]
 
-## Parallel execution
+## Serial or parallel
+
+Run serially on your machine, and in parallel in CI.
+
+### On your machine: serial
 
 ```bash
-bitrab run --parallel 4
+bitrab run --serial
 ```
 
-In stage mode, jobs in the same stage can run concurrently. In DAG mode, jobs are released as soon as their `needs:`
-dependencies are satisfied. Jobs share the project directory. Use `--worktrees` to isolate parallel jobs that
-write the same files, or `--serial` to run one job at a time.[^stage][^cli]
+Jobs run one at a time, in pipeline order, in your working directory. Output reads top to bottom, jobs may change files
+freely, and every job sees your uncommitted work.
+
+### In CI: parallel
+
+```bash
+bitrab run --no-tui --parallel 4
+```
+
+Up to four jobs run at once. Without `needs:`, the jobs of one stage run together and the next stage waits for all of
+them. With `needs:`, each job starts as soon as the jobs it names are done and a worker is free, whatever its stage.
+`needs: []` starts at once.[^stage]
+
+`--parallel-backend thread` starts faster than the default process backend. Jobs are separate shell processes either
+way, so it is a good choice for most pipelines.
+
+### One setting for both
+
+```toml
+[tool.bitrab]
+serial = true
+```
+
+With this in `pyproject.toml`, plain `bitrab run` is serial and an explicit `--parallel N` overrides it.[^cli]
+
+### When parallel jobs collide
+
+Parallel jobs share one directory. Two rules keep that safe:
+
+- Jobs that can overlap must not write the same files. If they have to, use `--worktrees`, which gives each parallel job
+  its own checkout of `HEAD`. Uncommitted changes and files from earlier jobs are not visible there, apart from
+  artifacts.
+- Declare what you rely on. If a job reads another job's output, list that job in `needs:`. Otherwise the order is not
+  guaranteed.
+
+If a `needs:` pipeline relies on an order it does not declare, `dag_scheduler = "batch"` under `[tool.bitrab]` brings
+back the scheduler of bitrab 0.5, which waited for each batch of jobs. Treat it as a stopgap while you add the missing
+`needs:`.
+
+## Timeouts, cancelling and background processes
+
+`timeout:`, Ctrl-C and "Cancel job" in the TUI stop a job together with everything it started. On Linux and macOS,
+processes get two seconds to react to `SIGTERM` first.
+
+Background processes also end when the script that started them ends, as they would with a GitLab runner. To keep a
+development server running, start it outside bitrab.
+
+`after_script` has its own limit of five minutes. It runs after failures and timeouts, sees the outcome in
+`CI_JOB_STATUS`, and cannot change it.[^job]
 
 ## Filters
 
@@ -56,7 +106,7 @@ bitrab run --stage build test
 
 You can combine both. Unknown names generate warnings instead of crashing.[^plan][^cli]
 
-## CI-friendly output
+## Output
 
 ```bash
 bitrab run --no-tui
@@ -65,20 +115,42 @@ bitrab run --no-tui
 Bitrab uses a Textual TUI in interactive mode, but plain output is usually the better choice for CI logs, shell
 transcripts, and LLM-driven sessions. CI mode also disables the TUI automatically when `CI=true` is present.[^cli][^tui]
 
+Output appears line by line as jobs produce it. Programs that buffer when they write to a pipe can still delay it; for
+Python, set `PYTHONUNBUFFERED: "1"` under `variables:`. In CI mode each job's log is printed in one piece when the job
+ends, so parallel jobs never interleave.
+
 ## Run bitrab inside CI
 
-One of bitrab's more interesting uses is running it inside a single CI job:
+Put the pipeline in `.bitrab-ci.yml` and let one CI job run all of it. That job pays for one runner, one checkout and one
+environment.
+
+On GitHub Actions, which needs no GitLab at all:
 
 ```yaml
-local_ci:
-  script:
-    - pipx install bitrab
-    - bitrab run --no-tui --parallel 4
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install bitrab
+      - run: bitrab run --no-tui --parallel 4 --parallel-backend thread
 ```
 
-That lets one container or VM execute several pipeline jobs in parallel, which can reduce queueing and repeated
-environment setup compared with splitting every small task into a separate remote CI job. It is not identical to native
-GitLab fan-out, but it can save build minutes when isolation is unnecessary.[^stage][^plan]
+On GitLab, in `.gitlab-ci.yml`:
+
+```yaml
+ci:
+  image: python:3.14
+  script:
+    - pip install bitrab
+    - bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thread
+```
+
+Keep the two files separate there: if the `ci` job were part of the pipeline that bitrab runs, it would start itself.
+
+On GitHub, bitrab maps the `GITHUB_*` variables to their `CI_*` names, so scripts and rules written for GitLab keep
+working. What you give up compared with separate CI jobs is isolation: see
+[When parallel jobs collide](#when-parallel-jobs-collide).[^stage][^plan]
 
 ## Changed jobs (`--changed`)
 
@@ -164,12 +236,13 @@ bitrab graph
 bitrab clean --dry-run
 ```
 
-Run logs are stored under `.bitrab/logs/`, graph output can be rendered as text or Graphviz DOT, and cleanup commands
+Run logs are stored under `.bitrab/logs/`, for failed runs too, graph output can be rendered as text or Graphviz DOT, and cleanup commands
 remove artifacts, job directories, and logs under `.bitrab/`.[^cli][^graph]
 
 [^loader]:
 Source: [bitrab/config/loader.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/config/loader.py)
 [^cli]: Source: [bitrab/cli.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/cli.py)
+[^job]: Source: [bitrab/execution/job.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/execution/job.py)
 [^plan]: Source: [bitrab/plan.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/plan.py)
 [^stage]:
 Source: [bitrab/execution/stage_runner.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/execution/stage_runner.py)

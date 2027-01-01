@@ -56,6 +56,20 @@ that produced them" (GitLab default behaviour).</p>
 <section>
 <h2 class="section-title" id="header-functions">Functions</h2>
 <dl>
+<dt id="bitrab.execution.artifacts.artifact_dir"><code class="name flex">
+<span>def <span class="ident">artifact_dir</span></span>(<span>project_dir: Path, job_name: str) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def artifact_dir(project_dir: Path, job_name: str) -&gt; Path:
+    &#34;&#34;&#34;Return the artifact storage directory for a job.&#34;&#34;&#34;
+    return project_dir / &#34;.bitrab&#34; / &#34;artifacts&#34; / sanitize_name(job_name)</code></pre>
+</details>
+<div class="desc"><p>Return the artifact storage directory for a job.</p></div>
+</dd>
 <dt id="bitrab.execution.artifacts.collect_artifacts"><code class="name flex">
 <span>def <span class="ident">collect_artifacts</span></span>(<span>job: JobConfig,<br>project_dir: Path,<br>succeeded: bool,<br>effective_dir: Path | None = None) ‑> None</span>
 </code></dt>
@@ -95,13 +109,10 @@ that produced them" (GitLab default behaviour).</p>
     # &#34;always&#34; falls through
 
     source_dir = effective_dir if effective_dir is not None else project_dir
-    dest_root = _artifact_dir(project_dir, job.name)
+    dest_root = artifact_dir(project_dir, job.name)
     dest_root.mkdir(parents=True, exist_ok=True)
 
     for pattern in job.artifacts_paths:
-        # For Python 3.9 compatibility (root_dir= was added in 3.10)
-        import os
-
         full_pattern = os.path.join(str(source_dir), pattern)
         for abs_path in glob.glob(full_pattern, recursive=True):
             rel_path = os.path.relpath(abs_path, str(source_dir))
@@ -113,9 +124,9 @@ that produced them" (GitLab default behaviour).</p>
             if src.is_dir():
                 if dest.exists():
                     shutil.rmtree(dest)
-                shutil.copytree(src, dest)
+                shutil.copytree(src, dest, copy_function=copy_if_present)
             else:
-                shutil.copy2(src, dest)</code></pre>
+                copy_if_present(src, dest)</code></pre>
 </details>
 <div class="desc"><p>Copy artifact paths to <code>.bitrab/artifacts/&lt;job_name&gt;/</code> after job execution.</p>
 <p>Files are <em>read from</em> <code>effective_dir</code> (which may be a worktree) and
@@ -169,7 +180,7 @@ it defaults to <em>project_dir</em> (non-worktree execution).</p>
     if not src.is_file():
         return
 
-    dest = project_dir / _DOTENV_STORE.format(job_name=_sanitize(job.name))
+    dest = project_dir / DOTENV_STORE.format(job_name=sanitize_name(job.name))
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dest)</code></pre>
 </details>
@@ -183,6 +194,21 @@ The file is copied to a stable path inside <code>project_dir/.bitrab/</code> so
 downstream jobs can read it via :func:<code><a title="bitrab.execution.artifacts.load_dotenv_reports" href="#bitrab.execution.artifacts.load_dotenv_reports">load_dotenv_reports()</a></code>.</p>
 <p>Respects <code>artifacts: when:</code> — if the job failed and <code>when</code> is
 <code>on_success</code> (the default), the dotenv is not stored.</p></div>
+</dd>
+<dt id="bitrab.execution.artifacts.copy_if_present"><code class="name flex">
+<span>def <span class="ident">copy_if_present</span></span>(<span>src: str | Path, dest: str | Path) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def copy_if_present(src: str | Path, dest: str | Path) -&gt; None:
+    &#34;&#34;&#34;Copy a file, ignoring one that another running job has just deleted.&#34;&#34;&#34;
+    with contextlib.suppress(FileNotFoundError):
+        shutil.copy2(src, dest)</code></pre>
+</details>
+<div class="desc"><p>Copy a file, ignoring one that another running job has just deleted.</p></div>
 </dd>
 <dt id="bitrab.execution.artifacts.inject_dependencies"><code class="name flex">
 <span>def <span class="ident">inject_dependencies</span></span>(<span>job: JobConfig,<br>project_dir: Path,<br>completed_jobs: list[str],<br>effective_dir: Path | None = None) ‑> None</span>
@@ -205,22 +231,20 @@ downstream jobs can read it via :func:<code><a title="bitrab.execution.artifacts
     (the worktree for this job, or ``project_dir`` if worktrees are off).
 
     - ``dependencies: None`` (omitted) → copy artifacts from all ``completed_jobs``
-      that have an artifact directory.
+      that have an artifact directory.  The runner passes only the jobs that are
+      upstream of this one, so the result does not depend on timing.
     - ``dependencies: []`` → copy nothing.
     - ``dependencies: [a, b]`` → copy only from jobs a and b.
     &#34;&#34;&#34;
     if job.dependencies is not None and len(job.dependencies) == 0:
         return  # explicit empty list = no artifacts
 
-    if job.dependencies is None:
-        sources = completed_jobs
-    else:
-        sources = job.dependencies
+    sources = completed_jobs if job.dependencies is None else job.dependencies
 
     target_dir = effective_dir if effective_dir is not None else project_dir
 
     for dep_name in sources:
-        artifact_src = _artifact_dir(project_dir, dep_name)
+        artifact_src = artifact_dir(project_dir, dep_name)
         if not artifact_src.exists():
             continue
         # Copy each file from the artifact directory to the target tree,
@@ -232,7 +256,11 @@ downstream jobs can read it via :func:<code><a title="bitrab.execution.artifacts
                 dest_dir.mkdir(parents=True, exist_ok=True)
             for fname in filenames:
                 src = Path(dirpath) / fname
+                if src == artifact_src / DOTENV_REPORT_NAME:
+                    continue  # bitrab&#39;s own bookkeeping, not a user artifact
                 dest = target_dir / src.relative_to(artifact_src)
+                if is_same_file_version(src, dest):
+                    continue  # normal when jobs share a directory; do not disturb its readers
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest)</code></pre>
 </details>
@@ -242,10 +270,30 @@ downstream jobs can read it via :func:<code><a title="bitrab.execution.artifacts
 (the worktree for this job, or <code>project_dir</code> if worktrees are off).</p>
 <ul>
 <li><code>dependencies: None</code> (omitted) → copy artifacts from all <code>completed_jobs</code>
-that have an artifact directory.</li>
+that have an artifact directory.
+The runner passes only the jobs that are
+upstream of this one, so the result does not depend on timing.</li>
 <li><code>dependencies: []</code> → copy nothing.</li>
 <li><code>dependencies: [a, b]</code> → copy only from jobs a and b.</li>
 </ul></div>
+</dd>
+<dt id="bitrab.execution.artifacts.is_same_file_version"><code class="name flex">
+<span>def <span class="ident">is_same_file_version</span></span>(<span>src: Path, dest: Path) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def is_same_file_version(src: Path, dest: Path) -&gt; bool:
+    &#34;&#34;&#34;Return True if *dest* has the size and modification time that copying *src* would give it.&#34;&#34;&#34;
+    try:
+        wanted, existing = src.stat(), dest.stat()
+    except OSError:
+        return False
+    return (wanted.st_size, wanted.st_mtime_ns) == (existing.st_size, existing.st_mtime_ns)</code></pre>
+</details>
+<div class="desc"><p>Return True if <em>dest</em> has the size and modification time that copying <em>src</em> would give it.</p></div>
 </dd>
 <dt id="bitrab.execution.artifacts.load_dotenv_reports"><code class="name flex">
 <span>def <span class="ident">load_dotenv_reports</span></span>(<span>job: JobConfig, project_dir: Path, completed_jobs: list[str]) ‑> dict[str, str]</span>
@@ -285,12 +333,10 @@ that have an artifact directory.</li>
 
     merged: dict[str, str] = {}
     for dep_name in sources:
-        store = project_dir / _DOTENV_STORE.format(job_name=_sanitize(dep_name))
+        store = project_dir / DOTENV_STORE.format(job_name=sanitize_name(dep_name))
         if store.is_file():
-            try:
+            with contextlib.suppress(OSError):
                 merged.update(parse_dotenv(store.read_text(encoding=&#34;utf-8&#34;)))
-            except OSError:
-                pass
     return merged</code></pre>
 </details>
 <div class="desc"><p>Return variables from dotenv reports produced by <em>job</em>'s dependencies.</p>
@@ -312,6 +358,22 @@ Job-level
 <code>variables:</code> set in <code>.gitlab-ci.yml</code> take precedence over these (that
 layering happens in :meth:<code>VariableManager.prepare_environment</code>).</p></div>
 </dd>
+<dt id="bitrab.execution.artifacts.reset_job_outputs"><code class="name flex">
+<span>def <span class="ident">reset_job_outputs</span></span>(<span>job_name: str, project_dir: Path) ‑> None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def reset_job_outputs(job_name: str, project_dir: Path) -&gt; None:
+    &#34;&#34;&#34;Delete what a previous run of *job_name* stored, so it cannot leak into this run.&#34;&#34;&#34;
+    stored = artifact_dir(project_dir, job_name)
+    if stored.exists():
+        shutil.rmtree(stored)</code></pre>
+</details>
+<div class="desc"><p>Delete what a previous run of <em>job_name</em> stored, so it cannot leak into this run.</p></div>
+</dd>
 </dl>
 </section>
 <section>
@@ -329,10 +391,14 @@ layering happens in :meth:<code>VariableManager.prepare_environment</code>).</p>
 </li>
 <li><h3><a href="#header-functions">Functions</a></h3>
 <ul class="">
+<li><code><a title="bitrab.execution.artifacts.artifact_dir" href="#bitrab.execution.artifacts.artifact_dir">artifact_dir</a></code></li>
 <li><code><a title="bitrab.execution.artifacts.collect_artifacts" href="#bitrab.execution.artifacts.collect_artifacts">collect_artifacts</a></code></li>
 <li><code><a title="bitrab.execution.artifacts.collect_dotenv_report" href="#bitrab.execution.artifacts.collect_dotenv_report">collect_dotenv_report</a></code></li>
+<li><code><a title="bitrab.execution.artifacts.copy_if_present" href="#bitrab.execution.artifacts.copy_if_present">copy_if_present</a></code></li>
 <li><code><a title="bitrab.execution.artifacts.inject_dependencies" href="#bitrab.execution.artifacts.inject_dependencies">inject_dependencies</a></code></li>
+<li><code><a title="bitrab.execution.artifacts.is_same_file_version" href="#bitrab.execution.artifacts.is_same_file_version">is_same_file_version</a></code></li>
 <li><code><a title="bitrab.execution.artifacts.load_dotenv_reports" href="#bitrab.execution.artifacts.load_dotenv_reports">load_dotenv_reports</a></code></li>
+<li><code><a title="bitrab.execution.artifacts.reset_job_outputs" href="#bitrab.execution.artifacts.reset_job_outputs">reset_job_outputs</a></code></li>
 </ul>
 </li>
 </ul>

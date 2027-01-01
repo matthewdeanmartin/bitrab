@@ -55,6 +55,8 @@ The
 <li>:func:<code><a title="bitrab.folder.list_runs" href="#bitrab.folder.list_runs">list_runs()</a></code> – return :class:<code><a title="bitrab.folder.RunRecord" href="#bitrab.folder.RunRecord">RunRecord</a></code> objects for every persisted run</li>
 <li>:func:<code><a title="bitrab.folder.prune_runs" href="#bitrab.folder.prune_runs">prune_runs()</a></code> – delete the oldest runs, keeping <em>keep</em> most recent</li>
 <li>:func:<code><a title="bitrab.folder.clean_artifacts" href="#bitrab.folder.clean_artifacts">clean_artifacts()</a></code> – delete all artifact directories</li>
+<li>:func:<code><a title="bitrab.folder.clean_cache" href="#bitrab.folder.clean_cache">clean_cache()</a></code> – delete the shared cache store</li>
+<li>:func:<code><a title="bitrab.folder.clean_fingerprints" href="#bitrab.folder.clean_fingerprints">clean_fingerprints()</a></code> – delete the fingerprint store</li>
 <li>:func:<code><a title="bitrab.folder.clean_job_dirs" href="#bitrab.folder.clean_job_dirs">clean_job_dirs()</a></code> – delete all job working directories (not logs/artifacts)</li>
 <li>:func:<code><a title="bitrab.folder.clean_all" href="#bitrab.folder.clean_all">clean_all()</a></code> – delete everything under <code>.bitrab/</code></li>
 </ul>
@@ -103,7 +105,7 @@ on demand by :func:<code><a title="bitrab.folder.scan_folder" href="#bitrab.fold
     bd = bitrab_dir(project_dir)
     if not bd.exists():
         return 0
-    freed = _dir_size_bytes(bd)
+    freed = dir_size_bytes(bd)
     # Prune git metadata first so it doesn&#39;t complain about missing dirs.
     try:
         from bitrab.git_worktree import prune_worktrees
@@ -129,14 +131,52 @@ on demand by :func:<code><a title="bitrab.folder.scan_folder" href="#bitrab.fold
 </summary>
 <pre><code class="python">def clean_artifacts(project_dir: Path) -&gt; int:
     &#34;&#34;&#34;Delete ``.bitrab/artifacts/``. Returns bytes freed.&#34;&#34;&#34;
-    artifacts_path = bitrab_dir(project_dir) / _ARTIFACTS_DIR
+    artifacts_path = bitrab_dir(project_dir) / ARTIFACTS_DIR
     if not artifacts_path.exists():
         return 0
-    freed = _dir_size_bytes(artifacts_path)
+    freed = dir_size_bytes(artifacts_path)
     shutil.rmtree(artifacts_path)
     return freed</code></pre>
 </details>
 <div class="desc"><p>Delete <code>.bitrab/artifacts/</code>. Returns bytes freed.</p></div>
+</dd>
+<dt id="bitrab.folder.clean_cache"><code class="name flex">
+<span>def <span class="ident">clean_cache</span></span>(<span>project_dir: Path) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def clean_cache(project_dir: Path) -&gt; int:
+    &#34;&#34;&#34;Delete ``.bitrab/cache/``. Returns bytes freed.&#34;&#34;&#34;
+    cache_path = bitrab_dir(project_dir) / CACHE_DIR
+    if not cache_path.exists():
+        return 0
+    freed = dir_size_bytes(cache_path)
+    shutil.rmtree(cache_path)
+    return freed</code></pre>
+</details>
+<div class="desc"><p>Delete <code>.bitrab/cache/</code>. Returns bytes freed.</p></div>
+</dd>
+<dt id="bitrab.folder.clean_fingerprints"><code class="name flex">
+<span>def <span class="ident">clean_fingerprints</span></span>(<span>project_dir: Path) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def clean_fingerprints(project_dir: Path) -&gt; int:
+    &#34;&#34;&#34;Delete ``.bitrab/fingerprints/``. Returns bytes freed.&#34;&#34;&#34;
+    fingerprints_path = bitrab_dir(project_dir) / FINGERPRINTS_DIR
+    if not fingerprints_path.exists():
+        return 0
+    freed = dir_size_bytes(fingerprints_path)
+    shutil.rmtree(fingerprints_path)
+    return freed</code></pre>
+</details>
+<div class="desc"><p>Delete <code>.bitrab/fingerprints/</code>. Returns bytes freed.</p></div>
 </dd>
 <dt id="bitrab.folder.clean_job_dirs"><code class="name flex">
 <span>def <span class="ident">clean_job_dirs</span></span>(<span>project_dir: Path) ‑> int</span>
@@ -147,26 +187,20 @@ on demand by :func:<code><a title="bitrab.folder.scan_folder" href="#bitrab.fold
 <span>Expand source code</span>
 </summary>
 <pre><code class="python">def clean_job_dirs(project_dir: Path) -&gt; int:
-    &#34;&#34;&#34;Delete all job working directories (not logs, artifacts, or worktrees).
+    &#34;&#34;&#34;Delete all job working directories from ``.bitrab/temp/``.
 
     Returns bytes freed.  Worktrees are handled separately by
     :func:`clean_worktrees` because they carry git metadata that must be pruned
     through ``git worktree prune`` in addition to ``rmtree``.
     &#34;&#34;&#34;
-    bd = bitrab_dir(project_dir)
-    if not bd.exists():
+    temp_path = bitrab_dir(project_dir) / TEMP_DIR
+    if not temp_path.exists():
         return 0
-    freed = 0
-    try:
-        for entry in os.scandir(bd):
-            if entry.is_dir() and entry.name not in (_LOGS_DIR, _ARTIFACTS_DIR, _WORKTREES_DIR):
-                freed += _dir_size_bytes(Path(entry.path))
-                shutil.rmtree(entry.path)
-    except OSError:
-        pass
+    freed = dir_size_bytes(temp_path)
+    shutil.rmtree(temp_path)
     return freed</code></pre>
 </details>
-<div class="desc"><p>Delete all job working directories (not logs, artifacts, or worktrees).</p>
+<div class="desc"><p>Delete all job working directories from <code>.bitrab/temp/</code>.</p>
 <p>Returns bytes freed.
 Worktrees are handled separately by
 :func:<code><a title="bitrab.folder.clean_worktrees" href="#bitrab.folder.clean_worktrees">clean_worktrees()</a></code> because they carry git metadata that must be pruned
@@ -182,10 +216,10 @@ through <code>git worktree prune</code> in addition to <code>rmtree</code>.</p><
 </summary>
 <pre><code class="python">def clean_logs(project_dir: Path) -&gt; int:
     &#34;&#34;&#34;Delete ``.bitrab/logs/``. Returns bytes freed.&#34;&#34;&#34;
-    logs_path = bitrab_dir(project_dir) / _LOGS_DIR
+    logs_path = bitrab_dir(project_dir) / LOGS_DIR
     if not logs_path.exists():
         return 0
-    freed = _dir_size_bytes(logs_path)
+    freed = dir_size_bytes(logs_path)
     shutil.rmtree(logs_path)
     return freed</code></pre>
 </details>
@@ -210,7 +244,7 @@ through <code>git worktree prune</code> in addition to <code>rmtree</code>.</p><
     from bitrab.mutation import load_worktree_config
 
     wt_root = worktree_root(project_dir, root=load_worktree_config(project_dir).root)
-    freed = _dir_size_bytes(wt_root) if wt_root.exists() else 0
+    freed = dir_size_bytes(wt_root) if wt_root.exists() else 0
     prune_worktrees(project_dir, root=wt_root)
     return freed</code></pre>
 </details>
@@ -219,6 +253,96 @@ through <code>git worktree prune</code> in addition to <code>rmtree</code>.</p><
 Safe to run when no worktrees exist or when the
 project isn't a git repo — both checks are handled inside
 :func:<code><a title="bitrab.git_worktree.prune_worktrees" href="git_worktree.html#bitrab.git_worktree.prune_worktrees">prune_worktrees()</a></code>.</p></div>
+</dd>
+<dt id="bitrab.folder.dir_size_bytes"><code class="name flex">
+<span>def <span class="ident">dir_size_bytes</span></span>(<span>path: Path) ‑> int</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def dir_size_bytes(path: Path) -&gt; int:
+    &#34;&#34;&#34;Return total byte size of all files under *path* (fast os.walk version).&#34;&#34;&#34;
+    total = 0
+    try:
+        for dirpath, _dirnames, filenames in os.walk(path):
+            for fname in filenames:
+                with contextlib.suppress(OSError):
+                    total += os.path.getsize(os.path.join(dirpath, fname))
+    except OSError:
+        pass
+    return total</code></pre>
+</details>
+<div class="desc"><p>Return total byte size of all files under <em>path</em> (fast os.walk version).</p></div>
+</dd>
+<dt id="bitrab.folder.ensure_bitrab_dir"><code class="name flex">
+<span>def <span class="ident">ensure_bitrab_dir</span></span>(<span>project_dir: Path) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def ensure_bitrab_dir(project_dir: Path) -&gt; Path:
+    &#34;&#34;&#34;Create ``.bitrab/`` if it does not exist and write a ``.gitignore``.
+
+    The ``.gitignore`` keeps ephemeral runtime output (job dirs, logs,
+    artifacts, worktrees) out of source control while explicitly allowing
+    user-managed files (``.bitrab-ci.yml``, ``build_scripts/``) to be
+    committed.
+
+    Calling this function is idempotent — it is safe to call on every run.
+    The ``.gitignore`` is only written when it does not exist yet so that
+    manual edits by the user are preserved.
+    &#34;&#34;&#34;
+    bd = bitrab_dir(project_dir)
+    bd.mkdir(parents=True, exist_ok=True)
+    gi = bd / &#34;.gitignore&#34;
+    if not gi.exists():
+        gi.write_text(BITRAB_GITIGNORE_CONTENT, encoding=&#34;utf-8&#34;)
+    return bd</code></pre>
+</details>
+<div class="desc"><p>Create <code>.bitrab/</code> if it does not exist and write a <code>.gitignore</code>.</p>
+<p>The <code>.gitignore</code> keeps ephemeral runtime output (job dirs, logs,
+artifacts, worktrees) out of source control while explicitly allowing
+user-managed files (<code>.bitrab-ci.yml</code>, <code>build_scripts/</code>) to be
+committed.</p>
+<p>Calling this function is idempotent — it is safe to call on every run.
+The <code>.gitignore</code> is only written when it does not exist yet so that
+manual edits by the user are preserved.</p></div>
+</dd>
+<dt id="bitrab.folder.human_size"><code class="name flex">
+<span>def <span class="ident">human_size</span></span>(<span>num_bytes: int) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def human_size(num_bytes: int) -&gt; str:
+    &#34;&#34;&#34;Return a human-readable size string (e.g. ``&#34;12.3 MB&#34;``).&#34;&#34;&#34;
+    value = float(num_bytes)
+    for unit in (&#34;B&#34;, &#34;KB&#34;, &#34;MB&#34;, &#34;GB&#34;, &#34;TB&#34;):
+        if abs(value) &lt; 1024.0:
+            return f&#34;{value:.1f} {unit}&#34;
+        value /= 1024.0
+    return f&#34;{value:.1f} PB&#34;</code></pre>
+</details>
+<div class="desc"><p>Return a human-readable size string (e.g. <code>"12.3 MB"</code>).</p></div>
+</dd>
+<dt id="bitrab.folder.is_run_id"><code class="name flex">
+<span>def <span class="ident">is_run_id</span></span>(<span>name: str) ‑> bool</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def is_run_id(name: str) -&gt; bool:
+    return bool(RUN_ID_RE.match(name))</code></pre>
+</details>
+<div class="desc"></div>
 </dd>
 <dt id="bitrab.folder.list_runs"><code class="name flex">
 <span>def <span class="ident">list_runs</span></span>(<span>project_dir: Path) ‑> list[<a title="bitrab.folder.RunRecord" href="#bitrab.folder.RunRecord">RunRecord</a>]</span>
@@ -233,14 +357,14 @@ project isn't a git repo — both checks are handled inside
 
     Size data comes from the pre-recorded ``meta.json`` — no directory walk needed.
     &#34;&#34;&#34;
-    logs_path = bitrab_dir(project_dir) / _LOGS_DIR
+    logs_path = bitrab_dir(project_dir) / LOGS_DIR
     if not logs_path.exists():
         return []
 
     records: list[RunRecord] = []
     try:
         for entry in os.scandir(logs_path):
-            if not (entry.is_dir() and _is_run_id(entry.name)):
+            if not (entry.is_dir() and is_run_id(entry.name)):
                 continue
             run_dir = Path(entry.path)
             meta_file = run_dir / &#34;meta.json&#34;
@@ -269,6 +393,22 @@ project isn't a git repo — both checks are handled inside
 <div class="desc"><p>Return :class:<code><a title="bitrab.folder.RunRecord" href="#bitrab.folder.RunRecord">RunRecord</a></code> objects for every persisted run, newest first.</p>
 <p>Size data comes from the pre-recorded <code>meta.json</code> — no directory walk needed.</p></div>
 </dd>
+<dt id="bitrab.folder.make_run_id"><code class="name flex">
+<span>def <span class="ident">make_run_id</span></span>(<span>) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def make_run_id() -&gt; str:
+    &#34;&#34;&#34;Return a sortable, unique run identifier: ``YYYYMMDD_HHMMSS_&lt;8hex&gt;``.&#34;&#34;&#34;
+    ts = time.strftime(&#34;%Y%m%d_%H%M%S&#34;)
+    short = uuid.uuid4().hex[:8]
+    return f&#34;{ts}_{short}&#34;</code></pre>
+</details>
+<div class="desc"><p>Return a sortable, unique run identifier: <code>YYYYMMDD_HHMMSS_&lt;8hex&gt;</code>.</p></div>
+</dd>
 <dt id="bitrab.folder.maybe_warn_size"><code class="name flex">
 <span>def <span class="ident">maybe_warn_size</span></span>(<span>project_dir: Path, warn_threshold_bytes: int = 524288000) ‑> str | None</span>
 </code></dt>
@@ -279,12 +419,12 @@ project isn't a git repo — both checks are handled inside
 </summary>
 <pre><code class="python">def maybe_warn_size(
     project_dir: Path,
-    warn_threshold_bytes: int = _SIZE_WARN_BYTES_DEFAULT,
+    warn_threshold_bytes: int = SIZE_WARN_BYTES_DEFAULT,
 ) -&gt; str | None:
     &#34;&#34;&#34;Return a warning string if ``.bitrab/`` exceeds *warn_threshold_bytes*, else None.&#34;&#34;&#34;
     summary = scan_folder(project_dir, warn_threshold_bytes=warn_threshold_bytes)
     if summary.is_large:
-        return f&#34;⚠️  .bitrab/ is {summary.total_human} (threshold: {_human_size(warn_threshold_bytes)}). Run &#39;bitrab folder clean&#39; to free space.&#34;
+        return f&#34;⚠️  .bitrab/ is {summary.total_human} (threshold: {human_size(warn_threshold_bytes)}). Run &#39;bitrab folder clean&#39; to free space.&#34;
     return None</code></pre>
 </details>
 <div class="desc"><p>Return a warning string if <code>.bitrab/</code> exceeds <em>warn_threshold_bytes</em>, else None.</p></div>
@@ -326,7 +466,7 @@ project isn't a git repo — both checks are handled inside
 </summary>
 <pre><code class="python">def scan_folder(
     project_dir: Path,
-    warn_threshold_bytes: int = _SIZE_WARN_BYTES_DEFAULT,
+    warn_threshold_bytes: int = SIZE_WARN_BYTES_DEFAULT,
 ) -&gt; FolderSummary:
     &#34;&#34;&#34;Walk ``.bitrab/`` and return a :class:`FolderSummary`.
 
@@ -342,38 +482,46 @@ project isn't a git repo — both checks are handled inside
             logs_size_bytes=0,
             artifacts_size_bytes=0,
             job_dirs_size_bytes=0,
+            cache_size_bytes=0,
             run_count=0,
             warn_threshold_bytes=warn_threshold_bytes,
         )
 
-    logs_path = bd / _LOGS_DIR
-    artifacts_path = bd / _ARTIFACTS_DIR
+    logs_path = bd / LOGS_DIR
+    artifacts_path = bd / ARTIFACTS_DIR
 
-    logs_bytes = _dir_size_bytes(logs_path) if logs_path.exists() else 0
-    artifact_bytes = _dir_size_bytes(artifacts_path) if artifacts_path.exists() else 0
+    logs_bytes = dir_size_bytes(logs_path) if logs_path.exists() else 0
+    artifact_bytes = dir_size_bytes(artifacts_path) if artifacts_path.exists() else 0
 
-    # Job dirs = everything that isn&#39;t logs/, artifacts/, or worktrees/.
-    # Worktrees are transient and tracked by git metadata, so they don&#39;t count
-    # toward the &#34;job dirs&#34; total — any leftovers are cleaned by clean_worktrees.
-    job_bytes = 0
+    # Job dirs live under .bitrab/temp/&lt;job_name&gt;/.
+    temp_path = bd / TEMP_DIR
+    job_bytes = dir_size_bytes(temp_path) if temp_path.exists() else 0
+    cache_path = bd / CACHE_DIR
+    cache_bytes = dir_size_bytes(cache_path) if cache_path.exists() else 0
+    fingerprints_path = bd / FINGERPRINTS_DIR
+    fingerprint_bytes = dir_size_bytes(fingerprints_path) if fingerprints_path.exists() else 0
     subdirs: list[str] = []
     try:
         for entry in os.scandir(bd):
-            if entry.is_dir() and entry.name not in (_LOGS_DIR, _ARTIFACTS_DIR, _WORKTREES_DIR):
-                job_bytes += _dir_size_bytes(Path(entry.path))
+            if entry.is_dir() and entry.name not in (
+                LOGS_DIR,
+                ARTIFACTS_DIR,
+                WORKTREES_DIR,
+                TEMP_DIR,
+                CACHE_DIR,
+                FINGERPRINTS_DIR,
+            ):
                 subdirs.append(entry.name)
     except OSError:
         pass
 
-    total = logs_bytes + artifact_bytes + job_bytes
+    total = logs_bytes + artifact_bytes + job_bytes + cache_bytes + fingerprint_bytes
 
     # Count run dirs
     run_count = 0
     if logs_path.exists():
-        try:
-            run_count = sum(1 for e in os.scandir(logs_path) if e.is_dir() and _is_run_id(e.name))
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            run_count = sum(1 for e in os.scandir(logs_path) if e.is_dir() and is_run_id(e.name))
 
     return FolderSummary(
         bitrab_path=bd,
@@ -382,7 +530,9 @@ project isn't a git repo — both checks are handled inside
         logs_size_bytes=logs_bytes,
         artifacts_size_bytes=artifact_bytes,
         job_dirs_size_bytes=job_bytes,
+        cache_size_bytes=cache_bytes,
         run_count=run_count,
+        fingerprints_size_bytes=fingerprint_bytes,
         warn_threshold_bytes=warn_threshold_bytes,
         subdirs=sorted(subdirs),
     )</code></pre>
@@ -417,8 +567,9 @@ rather than <code>Path.rglob</code> which allocates a lot of objects.</p></div>
 
     Returns the run directory path.
     &#34;&#34;&#34;
-    run_id = _make_run_id()
-    run_dir = bitrab_dir(project_dir) / _LOGS_DIR / run_id
+    run_id = make_run_id()
+    ensure_bitrab_dir(project_dir)
+    run_dir = bitrab_dir(project_dir) / LOGS_DIR / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
     # Write events log (JSONL)
@@ -432,7 +583,7 @@ rather than <code>Path.rglob</code> which allocates a lot of objects.</p></div>
     summary_path.write_text(summary_text, encoding=&#34;utf-8&#34;)
 
     # Compute size and write meta (size_bytes includes events + summary)
-    size_bytes = _dir_size_bytes(run_dir)
+    size_bytes = dir_size_bytes(run_dir)
     meta[&#34;size_bytes&#34;] = size_bytes
     meta[&#34;run_id&#34;] = run_id
     meta_path = run_dir / &#34;meta.json&#34;
@@ -459,7 +610,7 @@ two files and then patched in.</li>
 <dl>
 <dt id="bitrab.folder.FolderSummary"><code class="flex name class">
 <span>class <span class="ident">FolderSummary</span></span>
-<span>(</span><span>bitrab_path: Path,<br>exists: bool,<br>total_size_bytes: int,<br>logs_size_bytes: int,<br>artifacts_size_bytes: int,<br>job_dirs_size_bytes: int,<br>run_count: int,<br>warn_threshold_bytes: int = 524288000,<br>subdirs: list[str] = &lt;factory&gt;)</span>
+<span>(</span><span>bitrab_path: Path,<br>exists: bool,<br>total_size_bytes: int,<br>logs_size_bytes: int,<br>artifacts_size_bytes: int,<br>job_dirs_size_bytes: int,<br>cache_size_bytes: int,<br>run_count: int,<br>fingerprints_size_bytes: int = 0,<br>warn_threshold_bytes: int = 524288000,<br>subdirs: list[str] = &lt;factory&gt;)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -476,25 +627,35 @@ class FolderSummary:
     logs_size_bytes: int
     artifacts_size_bytes: int
     job_dirs_size_bytes: int
+    cache_size_bytes: int
     run_count: int
-    warn_threshold_bytes: int = _SIZE_WARN_BYTES_DEFAULT
+    fingerprints_size_bytes: int = 0
+    warn_threshold_bytes: int = SIZE_WARN_BYTES_DEFAULT
     subdirs: list[str] = field(default_factory=list)
 
     @property
     def total_human(self) -&gt; str:
-        return _human_size(self.total_size_bytes)
+        return human_size(self.total_size_bytes)
 
     @property
     def logs_human(self) -&gt; str:
-        return _human_size(self.logs_size_bytes)
+        return human_size(self.logs_size_bytes)
 
     @property
     def artifacts_human(self) -&gt; str:
-        return _human_size(self.artifacts_size_bytes)
+        return human_size(self.artifacts_size_bytes)
 
     @property
     def job_dirs_human(self) -&gt; str:
-        return _human_size(self.job_dirs_size_bytes)
+        return human_size(self.job_dirs_size_bytes)
+
+    @property
+    def cache_human(self) -&gt; str:
+        return human_size(self.cache_size_bytes)
+
+    @property
+    def fingerprints_human(self) -&gt; str:
+        return human_size(self.fingerprints_size_bytes)
 
     @property
     def is_large(self) -&gt; bool:
@@ -513,12 +674,14 @@ class FolderSummary:
         lines.append(f&#34;  Logs     : {self.logs_human}  ({self.run_count} run(s))&#34;)
         lines.append(f&#34;  Artifacts: {self.artifacts_human}&#34;)
         lines.append(f&#34;  Job dirs : {self.job_dirs_human}&#34;)
+        lines.append(f&#34;  Cache    : {self.cache_human}&#34;)
+        lines.append(f&#34;  Fingerprints: {self.fingerprints_human}&#34;)
         if self.subdirs:
             lines.append(f&#34;  Contents : {&#39;, &#39;.join(self.subdirs)}&#34;)
         if self.is_large:
             lines.append(&#34;&#34;)
             lines.append(
-                f&#34;  ⚠️  Folder is large ({self.total_human} ≥ {_human_size(self.warn_threshold_bytes)}).  Consider running: bitrab folder clean&#34;
+                f&#34;  ⚠️  Folder is large ({self.total_human} ≥ {human_size(self.warn_threshold_bytes)}).  Consider running: bitrab folder clean&#34;
             )
         return &#34;\n&#34;.join(lines)</code></pre>
 </details>
@@ -533,7 +696,7 @@ class FolderSummary:
 </summary>
 <pre><code class="python">@property
 def artifacts_human(self) -&gt; str:
-    return _human_size(self.artifacts_size_bytes)</code></pre>
+    return human_size(self.artifacts_size_bytes)</code></pre>
 </details>
 <div class="desc"></div>
 </dd>
@@ -545,7 +708,39 @@ def artifacts_human(self) -&gt; str:
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
+<dt id="bitrab.folder.FolderSummary.cache_human"><code class="name">prop <span class="ident">cache_human</span> : str</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@property
+def cache_human(self) -&gt; str:
+    return human_size(self.cache_size_bytes)</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.folder.FolderSummary.cache_size_bytes"><code class="name">var <span class="ident">cache_size_bytes</span> : int</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 <dt id="bitrab.folder.FolderSummary.exists"><code class="name">var <span class="ident">exists</span> : bool</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.folder.FolderSummary.fingerprints_human"><code class="name">prop <span class="ident">fingerprints_human</span> : str</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@property
+def fingerprints_human(self) -&gt; str:
+    return human_size(self.fingerprints_size_bytes)</code></pre>
+</details>
+<div class="desc"></div>
+</dd>
+<dt id="bitrab.folder.FolderSummary.fingerprints_size_bytes"><code class="name">var <span class="ident">fingerprints_size_bytes</span> : int</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -570,7 +765,7 @@ def is_large(self) -&gt; bool:
 </summary>
 <pre><code class="python">@property
 def job_dirs_human(self) -&gt; str:
-    return _human_size(self.job_dirs_size_bytes)</code></pre>
+    return human_size(self.job_dirs_size_bytes)</code></pre>
 </details>
 <div class="desc"></div>
 </dd>
@@ -586,7 +781,7 @@ def job_dirs_human(self) -&gt; str:
 </summary>
 <pre><code class="python">@property
 def logs_human(self) -&gt; str:
-    return _human_size(self.logs_size_bytes)</code></pre>
+    return human_size(self.logs_size_bytes)</code></pre>
 </details>
 <div class="desc"></div>
 </dd>
@@ -610,7 +805,7 @@ def logs_human(self) -&gt; str:
 </summary>
 <pre><code class="python">@property
 def total_human(self) -&gt; str:
-    return _human_size(self.total_size_bytes)</code></pre>
+    return human_size(self.total_size_bytes)</code></pre>
 </details>
 <div class="desc"></div>
 </dd>
@@ -645,12 +840,14 @@ def total_human(self) -&gt; str:
     lines.append(f&#34;  Logs     : {self.logs_human}  ({self.run_count} run(s))&#34;)
     lines.append(f&#34;  Artifacts: {self.artifacts_human}&#34;)
     lines.append(f&#34;  Job dirs : {self.job_dirs_human}&#34;)
+    lines.append(f&#34;  Cache    : {self.cache_human}&#34;)
+    lines.append(f&#34;  Fingerprints: {self.fingerprints_human}&#34;)
     if self.subdirs:
         lines.append(f&#34;  Contents : {&#39;, &#39;.join(self.subdirs)}&#34;)
     if self.is_large:
         lines.append(&#34;&#34;)
         lines.append(
-            f&#34;  ⚠️  Folder is large ({self.total_human} ≥ {_human_size(self.warn_threshold_bytes)}).  Consider running: bitrab folder clean&#34;
+            f&#34;  ⚠️  Folder is large ({self.total_human} ≥ {human_size(self.warn_threshold_bytes)}).  Consider running: bitrab folder clean&#34;
         )
     return &#34;\n&#34;.join(lines)</code></pre>
 </details>
@@ -682,14 +879,14 @@ class RunRecord:
     @property
     def human_size(self) -&gt; str:
         &#34;&#34;&#34;Human-readable size string.&#34;&#34;&#34;
-        return _human_size(self.size_bytes)
+        return human_size(self.size_bytes)
 
     @property
     def started_at_iso(self) -&gt; str:
         &#34;&#34;&#34;ISO-8601 representation of *started_at*.&#34;&#34;&#34;
-        import datetime
+        import datetime as dt
 
-        return datetime.datetime.fromtimestamp(self.started_at).strftime(&#34;%Y-%m-%d %H:%M:%S&#34;)</code></pre>
+        return dt.datetime.fromtimestamp(self.started_at, tz=dt.UTC).astimezone().strftime(&#34;%Y-%m-%d %H:%M:%S&#34;)</code></pre>
 </details>
 <div class="desc"><p>Metadata about a single persisted pipeline run.</p></div>
 <h3>Instance variables</h3>
@@ -703,7 +900,7 @@ class RunRecord:
 <pre><code class="python">@property
 def human_size(self) -&gt; str:
     &#34;&#34;&#34;Human-readable size string.&#34;&#34;&#34;
-    return _human_size(self.size_bytes)</code></pre>
+    return human_size(self.size_bytes)</code></pre>
 </details>
 <div class="desc"><p>Human-readable size string.</p></div>
 </dd>
@@ -736,9 +933,9 @@ def human_size(self) -&gt; str:
 <pre><code class="python">@property
 def started_at_iso(self) -&gt; str:
     &#34;&#34;&#34;ISO-8601 representation of *started_at*.&#34;&#34;&#34;
-    import datetime
+    import datetime as dt
 
-    return datetime.datetime.fromtimestamp(self.started_at).strftime(&#34;%Y-%m-%d %H:%M:%S&#34;)</code></pre>
+    return dt.datetime.fromtimestamp(self.started_at, tz=dt.UTC).astimezone().strftime(&#34;%Y-%m-%d %H:%M:%S&#34;)</code></pre>
 </details>
 <div class="desc"><p>ISO-8601 representation of <em>started_at</em>.</p></div>
 </dd>
@@ -773,10 +970,17 @@ def started_at_iso(self) -&gt; str:
 <li><code><a title="bitrab.folder.bitrab_dir" href="#bitrab.folder.bitrab_dir">bitrab_dir</a></code></li>
 <li><code><a title="bitrab.folder.clean_all" href="#bitrab.folder.clean_all">clean_all</a></code></li>
 <li><code><a title="bitrab.folder.clean_artifacts" href="#bitrab.folder.clean_artifacts">clean_artifacts</a></code></li>
+<li><code><a title="bitrab.folder.clean_cache" href="#bitrab.folder.clean_cache">clean_cache</a></code></li>
+<li><code><a title="bitrab.folder.clean_fingerprints" href="#bitrab.folder.clean_fingerprints">clean_fingerprints</a></code></li>
 <li><code><a title="bitrab.folder.clean_job_dirs" href="#bitrab.folder.clean_job_dirs">clean_job_dirs</a></code></li>
 <li><code><a title="bitrab.folder.clean_logs" href="#bitrab.folder.clean_logs">clean_logs</a></code></li>
 <li><code><a title="bitrab.folder.clean_worktrees" href="#bitrab.folder.clean_worktrees">clean_worktrees</a></code></li>
+<li><code><a title="bitrab.folder.dir_size_bytes" href="#bitrab.folder.dir_size_bytes">dir_size_bytes</a></code></li>
+<li><code><a title="bitrab.folder.ensure_bitrab_dir" href="#bitrab.folder.ensure_bitrab_dir">ensure_bitrab_dir</a></code></li>
+<li><code><a title="bitrab.folder.human_size" href="#bitrab.folder.human_size">human_size</a></code></li>
+<li><code><a title="bitrab.folder.is_run_id" href="#bitrab.folder.is_run_id">is_run_id</a></code></li>
 <li><code><a title="bitrab.folder.list_runs" href="#bitrab.folder.list_runs">list_runs</a></code></li>
+<li><code><a title="bitrab.folder.make_run_id" href="#bitrab.folder.make_run_id">make_run_id</a></code></li>
 <li><code><a title="bitrab.folder.maybe_warn_size" href="#bitrab.folder.maybe_warn_size">maybe_warn_size</a></code></li>
 <li><code><a title="bitrab.folder.prune_runs" href="#bitrab.folder.prune_runs">prune_runs</a></code></li>
 <li><code><a title="bitrab.folder.scan_folder" href="#bitrab.folder.scan_folder">scan_folder</a></code></li>
@@ -791,7 +995,11 @@ def started_at_iso(self) -&gt; str:
 <li><code><a title="bitrab.folder.FolderSummary.artifacts_human" href="#bitrab.folder.FolderSummary.artifacts_human">artifacts_human</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.artifacts_size_bytes" href="#bitrab.folder.FolderSummary.artifacts_size_bytes">artifacts_size_bytes</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.bitrab_path" href="#bitrab.folder.FolderSummary.bitrab_path">bitrab_path</a></code></li>
+<li><code><a title="bitrab.folder.FolderSummary.cache_human" href="#bitrab.folder.FolderSummary.cache_human">cache_human</a></code></li>
+<li><code><a title="bitrab.folder.FolderSummary.cache_size_bytes" href="#bitrab.folder.FolderSummary.cache_size_bytes">cache_size_bytes</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.exists" href="#bitrab.folder.FolderSummary.exists">exists</a></code></li>
+<li><code><a title="bitrab.folder.FolderSummary.fingerprints_human" href="#bitrab.folder.FolderSummary.fingerprints_human">fingerprints_human</a></code></li>
+<li><code><a title="bitrab.folder.FolderSummary.fingerprints_size_bytes" href="#bitrab.folder.FolderSummary.fingerprints_size_bytes">fingerprints_size_bytes</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.format_text" href="#bitrab.folder.FolderSummary.format_text">format_text</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.is_large" href="#bitrab.folder.FolderSummary.is_large">is_large</a></code></li>
 <li><code><a title="bitrab.folder.FolderSummary.job_dirs_human" href="#bitrab.folder.FolderSummary.job_dirs_human">job_dirs_human</a></code></li>

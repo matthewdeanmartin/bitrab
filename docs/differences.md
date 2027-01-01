@@ -146,7 +146,7 @@ scripts, variables, declared environment salt, input files, and upstream job fin
 since their last successful local run, reporting them with a distinct `cached` status. The fingerprint cannot
 see outside-world changes (network resources, system packages, tool upgrades); `--refresh` and
 `bitrab clean --what fingerprints` are the escape hatches, and the feature is strictly opt-in. See
-[Incremental runs](running.md#incremental-runs---incremental) for the full contract.
+[Incremental runs](running.md#incremental-runs-incremental) for the full contract.
 
 ## Artifacts are local, not uploaded
 
@@ -155,16 +155,22 @@ to GitLab or attach them to a pipeline record.[^artifacts]
 
 ## Parallel execution is lighter-weight, not runner-isolated
 
-Parallelism in bitrab is about faster execution on a single host, not strict runner isolation. By
+Parallelism in bitrab is about faster execution on a single host, not strict runner isolation. Run serially on your own
+machine and in parallel in CI; [Serial or parallel](running.md#serial-or-parallel) explains why. By
 default, jobs share the project directory: startup is fast and every job sees your uncommitted changes, but jobs that
 write the same files can collide. Pass `--worktrees`, or set `use_git_worktrees = true`, to give each parallel job its own
 checkout of `HEAD` instead.[^stage][^cli]
+
+## Defaults that are only partly supported
+
+Under `default:`, bitrab applies `before_script`, `after_script` and `cache`. Other keys, such as `retry`, `timeout` and
+`artifacts`, are ignored there; set them on the jobs or share them with `extends:`.
 
 ## Mutation detection is a bitrab-only feature
 
 GitLab does not natively warn that a supposedly read-only job rewrote part of your repository. Bitrab can.
 
-When `warn_on_mutation = true` is enabled, bitrab snapshots the filesystem before each job, compares it afterward, and
+When `warn_on_mutation = true` is enabled, bitrab snapshots the filesystem before each job that runs by itself, compares it afterward, and
 reports unexpected changes outside a whitelist. Built-in cache patterns such as `.pytest_cache/**`, `.mypy_cache/**`,
 `__pycache__`, `.bitrab/**`, and common coverage outputs are ignored by default.[^mutation]
 

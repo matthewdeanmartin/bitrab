@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- Python 3.9 or newer
-- A shell (`bash` on Linux/macOS; `bash` or WSL on Windows)
+- Python 3.11 or newer
+- `bash`; on Windows, use Git for Windows or WSL
 
 No Docker. No admin rights. No GitLab account.
 
@@ -58,9 +58,10 @@ pip install -e .
 
 ## Windows notes
 
-Bitrab runs jobs using `bash`. On Windows you need one of:
+Bitrab runs jobs using `bash`. On Windows, install [Git for Windows](https://git-scm.com/download/win), which ships
+`bash.exe`. If bitrab does not find it, set `BITRAB_BASH_PATH` to its full path.
 
-- [Git for Windows](https://git-scm.com/download/win) (ships `bash.exe`)
-- WSL
+WSL works too, if you install and run bitrab inside it, as on any Linux machine. What does not work is bitrab installed on
+Windows using WSL's `bash.exe`, because that cannot see Windows-style paths.
 
-Scripts in your `.gitlab-ci.yml` are passed to `bash -c`, so standard Unix shell syntax works as long as `bash` is on your PATH.
+Scripts in your `.gitlab-ci.yml` run in that `bash`, so standard Unix shell syntax works.

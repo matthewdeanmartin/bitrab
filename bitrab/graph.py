@@ -93,7 +93,7 @@ def append_legend(lines: list[str], is_dag: bool, pipeline: PipelineConfig) -> N
     """Append a summary line with job/stage counts."""
     total_jobs = len(pipeline.jobs)
     total_stages = len(pipeline.stages)
-    dag_jobs = sum(1 for j in pipeline.jobs if j.needs)
+    dag_jobs = sum(1 for j in pipeline.jobs if j.needs is not None)
 
     lines.append(
         f"  {total_stages} stage(s), {total_jobs} job(s)",

@@ -32,6 +32,21 @@ def artifact_dir(project_dir: Path, job_name: str) -> Path:
     return project_dir / ".bitrab" / "artifacts" / sanitize_name(job_name)
 
 
+def copy_if_present(src: str | Path, dest: str | Path) -> None:
+    """Copy a file, ignoring one that another running job has just deleted."""
+    with contextlib.suppress(FileNotFoundError):
+        shutil.copy2(src, dest)
+
+
+def is_same_file_version(src: Path, dest: Path) -> bool:
+    """Return True if *dest* has the size and modification time that copying *src* would give it."""
+    try:
+        wanted, existing = src.stat(), dest.stat()
+    except OSError:
+        return False
+    return (wanted.st_size, wanted.st_mtime_ns) == (existing.st_size, existing.st_mtime_ns)
+
+
 def reset_job_outputs(job_name: str, project_dir: Path) -> None:
     """Delete what a previous run of *job_name* stored, so it cannot leak into this run."""
     stored = artifact_dir(project_dir, job_name)
@@ -85,9 +100,9 @@ def collect_artifacts(
             if src.is_dir():
                 if dest.exists():
                     shutil.rmtree(dest)
-                shutil.copytree(src, dest)
+                shutil.copytree(src, dest, copy_function=copy_if_present)
             else:
-                shutil.copy2(src, dest)
+                copy_if_present(src, dest)
 
 
 def inject_dependencies(
@@ -103,7 +118,8 @@ def inject_dependencies(
     (the worktree for this job, or ``project_dir`` if worktrees are off).
 
     - ``dependencies: None`` (omitted) → copy artifacts from all ``completed_jobs``
-      that have an artifact directory.
+      that have an artifact directory.  The runner passes only the jobs that are
+      upstream of this one, so the result does not depend on timing.
     - ``dependencies: []`` → copy nothing.
     - ``dependencies: [a, b]`` → copy only from jobs a and b.
     """
@@ -130,6 +146,8 @@ def inject_dependencies(
                 if src == artifact_src / DOTENV_REPORT_NAME:
                     continue  # bitrab's own bookkeeping, not a user artifact
                 dest = target_dir / src.relative_to(artifact_src)
+                if is_same_file_version(src, dest):
+                    continue  # normal when jobs share a directory; do not disturb its readers
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest)
 

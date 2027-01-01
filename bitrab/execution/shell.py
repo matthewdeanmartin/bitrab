@@ -2,11 +2,10 @@
 A subprocess/bash runner that supports **streaming** (threads for real-time output)
 *and* a **captured** mode that plays perfectly with pytest and CI.
 
-- Streaming mode: still returns captured stdout/stderr, while also teeing to
-  provided targets (default: sys.stdout/sys.stderr). Pytest's `capsys` can capture
-  these writes; but if you want absolute determinism, use captured mode.
-- Captured mode: no threads; uses `Popen.communicate()` and returns stdout/stderr
-  as strings without writing to live streams. Ideal for unit tests and CI logs.
+- Streaming mode: returns captured stdout/stderr while also forwarding complete lines
+  to the targets (default: sys.stdout/sys.stderr) as they arrive.
+- Captured mode: returns stdout/stderr without writing to live streams. Ideal for unit
+  tests.
 - Color handling respects NO_COLOR; can be forced on/off.
 - Windows CRLF normalization for scripts fed via stdin.
 - Optional `check` raises on non-zero return code.
@@ -37,18 +36,23 @@ Deterministic (captured) tests:
 
 from __future__ import annotations
 
+import codecs
+import io
 import os
 import re
 import shutil
 import subprocess  # nosec
 import sys
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import IO, Any, Protocol, runtime_checkable
 
-from bitrab.exceptions import BitrabError, JobTimeoutError
+from bitrab.console import safe_print
+from bitrab.exceptions import BitrabError, JobCancelledError, JobTimeoutError
+from bitrab.execution.process_tree import ProcessTree
 
 
 @runtime_checkable
@@ -107,24 +111,61 @@ def merge_env(env: dict[str, str] | None = None) -> dict[str, str]:
 
 
 # ---------- Core runner ----------
-class Buffer:
-    """A very small helper to collect text while also acting like a file-like object."""
+class OutputReader(threading.Thread):
+    """Copies one pipe to a target as complete lines, and keeps a copy.
 
-    def __init__(self, target: Any = None) -> None:
-        self.buf: list[str] = []
+    Lines are forwarded as soon as they arrive.  Bytes that are not UTF-8 become
+    replacement characters: a job's output must never be able to break the job.
+    """
+
+    def __init__(self, pipe: IO[bytes], target: TextWriter | None, color: str, reset: str) -> None:
+        super().__init__(daemon=True)
+        self.pipe = pipe
         self.target = target
+        self.color = color
+        self.reset = reset
+        self.parts: list[str] = []
+        self.start()
 
-    def write(self, s: str) -> None:
-        self.buf.append(s)
-        if self.target is not None:
-            self.target.write(s)
+    def run(self) -> None:
+        """Read until every process holding the other end has closed it."""
+        # Also turns \\r\\n and \\r into \\n, and handles characters split across reads.
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")(errors="replace"), translate=True)
+        partial: list[str] = []
+        with self.pipe, suppress(OSError):
+            while True:
+                data = os.read(self.pipe.fileno(), 65536)
+                text = decoder.decode(data, final=not data)
+                complete, newline, rest = text.rpartition("\n")
+                if newline:
+                    self.emit("".join(partial) + complete + newline)
+                    partial = []
+                partial.append(rest)
+                if not data:
+                    break
+        self.emit("".join(partial))
 
-    def flush(self) -> None:
-        if self.target is not None:
-            self.target.flush()
+    def emit(self, text: str) -> None:
+        """Record *text* and pass it on."""
+        if not text:
+            return
+        if self.color:
+            text = "".join(f"{self.color}{line}{self.reset}" for line in text.splitlines(keepends=True))
+        self.parts.append(text)
+        if self.target is None:
+            return
+        try:
+            safe_print(text, end="", file=self.target, flush=True)
+        except (OSError, ValueError):
+            # The target is gone.  Keep reading, or the job would block on a full pipe.
+            self.target = None
+
+    def abandon(self) -> None:
+        """Stop forwarding.  For a pipe held open by a process that escaped termination."""
+        self.target = None
 
     def getvalue(self) -> str:
-        return "".join(self.buf)
+        return "".join(self.parts)
 
 
 BASH_WINDOWS_CANDIDATES = [
@@ -212,9 +253,29 @@ def pick_bash(login_shell: bool) -> list[str]:
 BOOTSTRAP = "IFS= read -r -d '' BITRAB_SCRIPT; eval \"$BITRAB_SCRIPT\" </dev/null"
 
 
-def prepare_stdin(stdin: Any) -> None:
-    """Send the script as UTF-8 with bare newlines on every platform."""
-    stdin.reconfigure(encoding="utf-8", newline="\n")
+# How often a running job checks for cancellation.
+POLL_SECONDS = 0.1
+
+# After the shell exits, how long background processes may keep writing output before
+# they are stopped.  Long enough for ``> >(tee log)`` to finish.
+DRAIN_SECONDS = 1.0
+
+
+def wait_for_exit(
+    process: subprocess.Popen[bytes],
+    timeout: float | None,
+    cancelled: Callable[[], bool] | None,
+) -> int:
+    """Wait for *process*, raising if it overruns *timeout* or the job is cancelled."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        remaining = POLL_SECONDS if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise JobTimeoutError(f"Job timed out after {timeout:.1f}s")
+        with suppress(subprocess.TimeoutExpired):
+            return process.wait(timeout=min(POLL_SECONDS, remaining))
+        if cancelled is not None and cancelled():
+            raise JobCancelledError("Job was cancelled")
 
 
 def run_bash(
@@ -229,130 +290,49 @@ def run_bash(
     stdout_target: TextWriter | None = None,
     stderr_target: TextWriter | None = None,
     timeout: float | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> RunResult:
-    """Run a bash script.  The script's own stdin is empty, as in GitLab."""
-    env_merged = merge_env(env)
+    """Run a bash script.  The script's own stdin is empty, as in GitLab.
 
-    if os.name == "nt":
-        script = script.replace("\r\n", "\n")
-
-    colors = colors_enabled(force_color)
-    g, r, reset = (GREEN, RED, RESET) if colors else ("", "", "")
-
-    bash = [*pick_bash(login_shell or bool(os.environ.get("BITRAB_RUN_LOAD_BASHRC"))), "-c", BOOTSTRAP]
-    robust_script_content = f"unset BITRAB_SCRIPT\nset -eo pipefail\n{script}"
-
+    Nothing the script starts outlives this call: background processes are stopped
+    when the shell exits, when *timeout* expires, and when *cancelled* returns True.
+    """
     if mode not in {"stream", "capture"}:
         raise ValueError("mode must be 'stream' or 'capture'")
+    streaming = mode == "stream"
+    green, red, reset = (GREEN, RED, RESET) if streaming and colors_enabled(force_color) else ("", "", "")
 
-    if mode == "capture":
-        with subprocess.Popen(  # nosec
-            bash,
-            env=env_merged,
-            cwd=str(cwd) if cwd is not None else None,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        ) as proc:
-            prepare_stdin(proc.stdin)
-            try:
-                out, err = proc.communicate(robust_script_content, timeout=timeout)
-            except subprocess.TimeoutExpired as toe:
-                proc.kill()
-                proc.communicate()
-                raise JobTimeoutError(f"Job timed out after {timeout}s") from toe
-            rc = proc.returncode
-        result = RunResult(rc, out, err)
-        if check:
-            result.check_returncode()
-        return result
+    bash = [*pick_bash(login_shell or bool(os.environ.get("BITRAB_RUN_LOAD_BASHRC"))), "-c", BOOTSTRAP]
+    normalized = script.replace("\r\n", "\n") if os.name == "nt" else script
+    payload = f"unset BITRAB_SCRIPT\nset -eo pipefail\n{normalized}".encode()
 
-    out_buf = Buffer(stdout_target or sys.stdout)
-    err_buf = Buffer(stderr_target or sys.stderr)
+    tree = ProcessTree(bash, merge_env(env), str(cwd) if cwd is not None else None)
+    process = tree.process
+    if process.stdin is None or process.stdout is None or process.stderr is None:
+        raise BitrabError("The shell was started without pipes")
+    readers = [
+        OutputReader(process.stdout, (stdout_target or sys.stdout) if streaming else None, green, reset),
+        OutputReader(process.stderr, (stderr_target or sys.stderr) if streaming else None, red, reset),
+    ]
+    try:
+        # If bash is already gone, its exit code says more than a broken pipe would.
+        with suppress(OSError):
+            process.stdin.write(payload)
+        with suppress(OSError):
+            process.stdin.close()
+        returncode = wait_for_exit(process, timeout, cancelled)
+        drained_by = time.monotonic() + DRAIN_SECONDS
+        for reader in readers:
+            reader.join(timeout=max(0.0, drained_by - time.monotonic()))
+    finally:
+        tree.terminate()
+        for reader in readers:
+            reader.join(timeout=DRAIN_SECONDS)
+            if reader.is_alive():
+                reader.abandon()
+        tree.close()
 
-    def stream(pipe: IO[str], color: str, buf: Buffer) -> None:
-        # Read in blocks for efficiency while still streaming lines.
-        # Downstream consumers (e.g. QueueWriter → TUI) receive coherent lines.
-        try:
-            pending: list[str] = []
-            while True:
-                chunk = pipe.read(1024)
-                if not chunk:
-                    # EOF: flush any remaining partial line
-                    if pending:
-                        buf.write(f"{color}{''.join(pending)}{reset}")
-                        buf.flush()
-                    break
-
-                # Split the chunk into lines, keeping track of any partial line at the end
-                lines = chunk.splitlines(keepends=True)
-                if not lines:
-                    continue
-
-                for _i, line in enumerate(lines):
-                    pending.append(line)
-                    if line.endswith(("\n", "\r")):
-                        buf.write(f"{color}{''.join(pending)}{reset}")
-                        buf.flush()
-                        pending = []
-        finally:
-            with suppress(Exception):
-                pipe.close()
-
-    process_killed_by_timeout = False
-
-    with subprocess.Popen(  # nosec
-        bash,
-        env=env_merged,
-        cwd=str(cwd) if cwd is not None else None,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        bufsize=0,
-    ) as proc:
-        if not (proc.stdout is not None and proc.stderr is not None and proc.stdin is not None):
-            raise BitrabError("proc properties are None")
-
-        t_out = threading.Thread(target=stream, args=(proc.stdout, g, out_buf), daemon=True)
-        t_err = threading.Thread(target=stream, args=(proc.stderr, r, err_buf), daemon=True)
-        t_out.start()
-        t_err.start()
-
-        prepare_stdin(proc.stdin)
-        proc.stdin.write(robust_script_content)
-        proc.stdin.close()
-
-        cancel_timer = threading.Event()
-        t_kill: threading.Thread | None = None
-        if timeout is not None:
-
-            def kill_on_timeout() -> None:
-                nonlocal process_killed_by_timeout
-                if not cancel_timer.wait(timeout):
-                    process_killed_by_timeout = True
-                    with suppress(OSError):
-                        proc.kill()
-
-            t_kill = threading.Thread(target=kill_on_timeout, daemon=True)
-            t_kill.start()
-
-        t_out.join()
-        t_err.join()
-        rc = proc.wait()
-
-        if timeout is not None:
-            cancel_timer.set()
-            if t_kill is not None:
-                # Bound the join so a stuck killer thread can't hang the run;
-                # daemon=True still lets the process exit if this overruns.
-                t_kill.join(timeout=0.1)
-
-    if process_killed_by_timeout:
-        raise JobTimeoutError(f"Job timed out after {timeout}s")
-
-    result = RunResult(rc, out_buf.getvalue(), err_buf.getvalue())
+    result = RunResult(returncode, readers[0].getvalue(), readers[1].getvalue())
     if check:
         result.check_returncode()
     return result

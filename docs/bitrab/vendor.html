@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1">
+<meta name="generator" content="pdoc3 0.11.6">
+<title>bitrab.vendor API documentation</title>
+<meta name="description" content="Remote include snapshots for reproducible, offline pipeline loading.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/10up-sanitize.css/13.0.0/sanitize.min.css" integrity="sha512-y1dtMcuvtTMJc1yPgEqF0ZjQbhnc/bFhyvIyVNb9Zk5mIGtqVaAB1Ttl28su8AvFMOY0EwRbAe+HCLqj6W7/KA==" crossorigin>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/10up-sanitize.css/13.0.0/typography.min.css" integrity="sha512-Y1DYSb995BAfxobCkKepB1BqJJTPrOp3zPL74AWFugHHmmdcvO+C48WLrUOlhGMc0QG7AE3f7gmvvcrmX2fDoA==" crossorigin>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/default.min.css" crossorigin>
+<style>:root{--highlight-color:#fe9}.flex{display:flex !important}body{line-height:1.5em}#content{padding:20px}#sidebar{padding:1.5em;overflow:hidden}#sidebar > *:last-child{margin-bottom:2cm}.http-server-breadcrumbs{font-size:130%;margin:0 0 15px 0}#footer{font-size:.75em;padding:5px 30px;border-top:1px solid #ddd;text-align:right}#footer p{margin:0 0 0 1em;display:inline-block}#footer p:last-child{margin-right:30px}h1,h2,h3,h4,h5{font-weight:300}h1{font-size:2.5em;line-height:1.1em}h2{font-size:1.75em;margin:2em 0 .50em 0}h3{font-size:1.4em;margin:1.6em 0 .7em 0}h4{margin:0;font-size:105%}h1:target,h2:target,h3:target,h4:target,h5:target,h6:target{background:var(--highlight-color);padding:.2em 0}a{color:#058;text-decoration:none;transition:color .2s ease-in-out}a:visited{color:#503}a:hover{color:#b62}.title code{font-weight:bold}h2[id^="header-"]{margin-top:2em}.ident{color:#900;font-weight:bold}pre code{font-size:.8em;line-height:1.4em;padding:1em;display:block}code{background:#f3f3f3;font-family:"DejaVu Sans Mono",monospace;padding:1px 4px;overflow-wrap:break-word}h1 code{background:transparent}pre{border-top:1px solid #ccc;border-bottom:1px solid #ccc;margin:1em 0}#http-server-module-list{display:flex;flex-flow:column}#http-server-module-list div{display:flex}#http-server-module-list dt{min-width:10%}#http-server-module-list p{margin-top:0}.toc ul,#index{list-style-type:none;margin:0;padding:0}#index code{background:transparent}#index h3{border-bottom:1px solid #ddd}#index ul{padding:0}#index h4{margin-top:.6em;font-weight:bold}@media (min-width:200ex){#index .two-column{column-count:2}}@media (min-width:300ex){#index .two-column{column-count:3}}dl{margin-bottom:2em}dl dl:last-child{margin-bottom:4em}dd{margin:0 0 1em 3em}#header-classes + dl > dd{margin-bottom:3em}dd dd{margin-left:2em}dd p{margin:10px 0}.name{background:#eee;font-size:.85em;padding:5px 10px;display:inline-block;min-width:40%}.name:hover{background:#e0e0e0}dt:target .name{background:var(--highlight-color)}.name > span:first-child{white-space:nowrap}.name.class > span:nth-child(2){margin-left:.4em}.inherited{color:#999;border-left:5px solid #eee;padding-left:1em}.inheritance em{font-style:normal;font-weight:bold}.desc h2{font-weight:400;font-size:1.25em}.desc h3{font-size:1em}.desc dt code{background:inherit}.source > summary,.git-link-div{color:#666;text-align:right;font-weight:400;font-size:.8em;text-transform:uppercase}.source summary > *{white-space:nowrap;cursor:pointer}.git-link{color:inherit;margin-left:1em}.source pre{max-height:500px;overflow:auto;margin:0}.source pre code{font-size:12px;overflow:visible;min-width:max-content}.hlist{list-style:none}.hlist li{display:inline}.hlist li:after{content:',\2002'}.hlist li:last-child:after{content:none}.hlist .hlist{display:inline;padding-left:1em}img{max-width:100%}td{padding:0 .5em}.admonition{padding:.1em 1em;margin:1em 0}.admonition-title{font-weight:bold}.admonition.note,.admonition.info,.admonition.important{background:#aef}.admonition.todo,.admonition.versionadded,.admonition.tip,.admonition.hint{background:#dfd}.admonition.warning,.admonition.versionchanged,.admonition.deprecated{background:#fd4}.admonition.error,.admonition.danger,.admonition.caution{background:lightpink}</style>
+<style media="screen and (min-width: 700px)">@media screen and (min-width:700px){#sidebar{width:30%;height:100vh;overflow:auto;position:sticky;top:0}#content{width:70%;max-width:100ch;padding:3em 4em;border-left:1px solid #ddd}pre code{font-size:1em}.name{font-size:1em}main{display:flex;flex-direction:row-reverse;justify-content:flex-end}.toc ul ul,#index ul ul{padding-left:1em}.toc > ul > li{margin-top:.5em}}</style>
+<style media="print">@media print{#sidebar h1{page-break-before:always}.source{display:none}}@media print{*{background:transparent !important;color:#000 !important;box-shadow:none !important;text-shadow:none !important}a[href]:after{content:" (" attr(href) ")";font-size:90%}a[href][title]:after{content:none}abbr[title]:after{content:" (" attr(title) ")"}.ir a:after,a[href^="javascript:"]:after,a[href^="#"]:after{content:""}pre,blockquote{border:1px solid #999;page-break-inside:avoid}thead{display:table-header-group}tr,img{page-break-inside:avoid}img{max-width:100% !important}@page{margin:0.5cm}p,h2,h3{orphans:3;widows:3}h1,h2,h3,h4,h5,h6{page-break-after:avoid}}</style>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha512-D9gUyxqja7hBtkWpPWGt9wfbfaMGVt9gnyCvYa+jojwwPHLCzUm5i8rpk7vD7wNee9bA35eYIjobYPaQuKS1MQ==" crossorigin></script>
+<script>window.addEventListener('DOMContentLoaded', () => {
+hljs.configure({languages: ['bash', 'css', 'diff', 'graphql', 'ini', 'javascript', 'json', 'plaintext', 'python', 'python-repl', 'rust', 'shell', 'sql', 'typescript', 'xml', 'yaml']});
+hljs.highlightAll();
+/* Collapse source docstrings */
+setTimeout(() => {
+[...document.querySelectorAll('.hljs.language-python > .hljs-string')]
+.filter(el => el.innerHTML.length > 200 && ['"""', "'''"].includes(el.innerHTML.substring(0, 3)))
+.forEach(el => {
+let d = document.createElement('details');
+d.classList.add('hljs-string');
+d.innerHTML = '<summary>"""</summary>' + el.innerHTML.substring(3);
+el.replaceWith(d);
+});
+}, 100);
+})</script>
+</head>
+<body>
+<main>
+<article id="content">
+<header>
+<h1 class="title">Module <code>bitrab.vendor</code></h1>
+</header>
+<section id="section-intro">
+<p>Remote include snapshots for reproducible, offline pipeline loading.</p>
+</section>
+<section>
+</section>
+<section>
+</section>
+<section>
+<h2 class="section-title" id="header-functions">Functions</h2>
+<dl>
+<dt id="bitrab.vendor.check_vendor"><code class="name flex">
+<span>def <span class="ident">check_vendor</span></span>(<span>config_path: Path) ‑> list[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def check_vendor(config_path: Path) -&gt; list[str]:
+    &#34;&#34;&#34;Return drift and coverage errors without accessing the network.&#34;&#34;&#34;
+    config_path = config_path.resolve()
+    root = project_root_for(config_path)
+    errors: list[str] = []
+    state = vendor_dir(root)
+    with FileLock(state / &#34;vendor.lock.lock&#34;):
+        try:
+            entries = load_lock(root)
+        except GitlabRunnerError as exc:
+            return [str(exc)]
+        for entry in entries.values():
+            path = entry_path(root, entry)
+            if not path.is_file():
+                errors.append(f&#34;Missing vendored file: {path} ({entry.url})&#34;)
+                continue
+            actual = sha256_bytes(path.read_bytes())
+            if actual != entry.sha256:
+                errors.append(f&#34;Vendored file hash mismatch: {path} ({entry.url})&#34;)
+
+        pending = sorted(_discover_root_remotes(config_path))
+        seen: set[str] = set()
+        while pending:
+            url = pending.pop(0)
+            if url in seen:
+                continue
+            seen.add(url)
+            locked_entry = entries.get(url)
+            if locked_entry is None:
+                errors.append(f&#34;Un-vendored remote include: {url}&#34;)
+                continue
+            path = entry_path(root, locked_entry)
+            if not path.is_file() or sha256_bytes(path.read_bytes()) != locked_entry.sha256:
+                continue
+            for include in _includes(_body(path.read_bytes(), url)):
+                child = _remote_url(include)
+                if child:
+                    pending.append(child)
+    return errors</code></pre>
+</details>
+<div class="desc"><p>Return drift and coverage errors without accessing the network.</p></div>
+</dd>
+<dt id="bitrab.vendor.entry_path"><code class="name flex">
+<span>def <span class="ident">entry_path</span></span>(<span>project_root: Path,<br>entry: <a title="bitrab.vendor.VendorEntry" href="#bitrab.vendor.VendorEntry">VendorEntry</a>) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def entry_path(project_root: Path, entry: VendorEntry) -&gt; Path:
+    &#34;&#34;&#34;Resolve an entry path while preventing lockfile path traversal.&#34;&#34;&#34;
+    state = vendor_dir(project_root)
+    candidate = (state / entry.file).resolve()
+    try:
+        candidate.relative_to(state)
+    except ValueError as exc:
+        raise GitlabRunnerError(f&#34;Vendor lock entry for {entry.url!r} escapes {state}&#34;) from exc
+    return candidate</code></pre>
+</details>
+<div class="desc"><p>Resolve an entry path while preventing lockfile path traversal.</p></div>
+</dd>
+<dt id="bitrab.vendor.fetch_url"><code class="name flex">
+<span>def <span class="ident">fetch_url</span></span>(<span>url: str) ‑> bytes</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def fetch_url(url: str) -&gt; bytes:
+    &#34;&#34;&#34;Download one remote include.&#34;&#34;&#34;
+    try:
+        http = urllib3.PoolManager(ca_certs=certifi.where())
+        response = http.request(&#34;GET&#34;, url, timeout=urllib3.Timeout(connect=10, read=30))
+    except urllib3.exceptions.HTTPError as exc:
+        raise GitlabRunnerError(f&#34;Failed to fetch remote include {url!r}: {exc}&#34;) from exc
+    if response.status != 200:
+        raise GitlabRunnerError(f&#34;Remote include {url!r} returned HTTP {response.status}&#34;)
+    return bytes(response.data)</code></pre>
+</details>
+<div class="desc"><p>Download one remote include.</p></div>
+</dd>
+<dt id="bitrab.vendor.load_lock"><code class="name flex">
+<span>def <span class="ident">load_lock</span></span>(<span>project_root: Path) ‑> dict[str, <a title="bitrab.vendor.VendorEntry" href="#bitrab.vendor.VendorEntry">VendorEntry</a>]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def load_lock(project_root: Path) -&gt; dict[str, VendorEntry]:
+    &#34;&#34;&#34;Load and validate the vendor lockfile, keyed by URL.&#34;&#34;&#34;
+    path = lock_path(project_root)
+    if not path.is_file():
+        return {}
+    raw = load_file(path)
+    if raw.get(&#34;schema&#34;) != SCHEMA_VERSION:
+        raise GitlabRunnerError(f&#34;Unsupported vendor lock schema in {path}; expected schema = {SCHEMA_VERSION}&#34;)
+    entries: dict[str, VendorEntry] = {}
+    for item in raw.get(&#34;include&#34;, []):
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(key), str) for key in (&#34;url&#34;, &#34;sha256&#34;, &#34;file&#34;, &#34;fetched_at&#34;)
+        ):
+            raise GitlabRunnerError(f&#34;Invalid include entry in vendor lockfile {path}&#34;)
+        entry = VendorEntry(item[&#34;url&#34;], item[&#34;sha256&#34;], item[&#34;file&#34;], item[&#34;fetched_at&#34;])
+        if entry.url in entries:
+            raise GitlabRunnerError(f&#34;Duplicate URL {entry.url!r} in vendor lockfile {path}&#34;)
+        entries[entry.url] = entry
+    return entries</code></pre>
+</details>
+<div class="desc"><p>Load and validate the vendor lockfile, keyed by URL.</p></div>
+</dd>
+<dt id="bitrab.vendor.lock_path"><code class="name flex">
+<span>def <span class="ident">lock_path</span></span>(<span>project_root: Path) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def lock_path(project_root: Path) -&gt; Path:
+    &#34;&#34;&#34;Return the vendor lockfile path.&#34;&#34;&#34;
+    return vendor_dir(project_root) / LOCK_NAME</code></pre>
+</details>
+<div class="desc"><p>Return the vendor lockfile path.</p></div>
+</dd>
+<dt id="bitrab.vendor.read_vendored"><code class="name flex">
+<span>def <span class="ident">read_vendored</span></span>(<span>project_root: Path, url: str) ‑> bytes | None</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def read_vendored(project_root: Path, url: str) -&gt; bytes | None:
+    &#34;&#34;&#34;Read and hash-check a vendored URL, or return ``None`` when unlocked.&#34;&#34;&#34;
+    state = vendor_dir(project_root)
+    if not lock_path(project_root).is_file():
+        return None
+    with FileLock(state / &#34;vendor.lock.lock&#34;):
+        entry = load_lock(project_root).get(url)
+        if entry is None:
+            return None
+        path = entry_path(project_root, entry)
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise GitlabRunnerError(f&#34;Vendored include {url!r} is missing at {path}; run &#39;bitrab vendor&#39;&#34;) from exc
+        actual = sha256_bytes(data)
+        if actual != entry.sha256:
+            raise GitlabRunnerError(
+                f&#34;Vendored include {path} does not match vendor.lock (expected {entry.sha256}, got {actual}); run &#39;bitrab vendor&#39; to refresh it&#34;
+            )
+        return data</code></pre>
+</details>
+<div class="desc"><p>Read and hash-check a vendored URL, or return <code>None</code> when unlocked.</p></div>
+</dd>
+<dt id="bitrab.vendor.relative_payload_path"><code class="name flex">
+<span>def <span class="ident">relative_payload_path</span></span>(<span>url: str) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def relative_payload_path(url: str) -&gt; Path:
+    &#34;&#34;&#34;Map an HTTP(S) URL to a readable, cross-platform payload path.&#34;&#34;&#34;
+    parsed = urlsplit(url)
+    if parsed.scheme not in {&#34;http&#34;, &#34;https&#34;} or not parsed.hostname:
+        raise GitlabRunnerError(f&#34;Remote include must use an HTTP(S) URL: {url!r}&#34;)
+    host = _safe_segment(parsed.hostname)
+    if parsed.port is not None:
+        host += f&#34;_{parsed.port}&#34;
+    parts = [_safe_segment(part) for part in parsed.path.split(&#34;/&#34;) if part]
+    if not parts:
+        parts = [&#34;index.yml&#34;]
+    if parsed.query or parsed.fragment:
+        suffix = hashlib.sha256(url.encode(&#34;utf-8&#34;)).hexdigest()[:12]
+        leaf = Path(parts[-1])
+        parts[-1] = f&#34;{leaf.stem}.{suffix}{leaf.suffix}&#34;
+    return Path(STORE_NAME, host, *parts)</code></pre>
+</details>
+<div class="desc"><p>Map an HTTP(S) URL to a readable, cross-platform payload path.</p></div>
+</dd>
+<dt id="bitrab.vendor.sha256_bytes"><code class="name flex">
+<span>def <span class="ident">sha256_bytes</span></span>(<span>data: bytes) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def sha256_bytes(data: bytes) -&gt; str:
+    &#34;&#34;&#34;Return a lowercase SHA-256 digest for *data*.&#34;&#34;&#34;
+    return hashlib.sha256(data).hexdigest()</code></pre>
+</details>
+<div class="desc"><p>Return a lowercase SHA-256 digest for <em>data</em>.</p></div>
+</dd>
+<dt id="bitrab.vendor.vendor"><code class="name flex">
+<span>def <span class="ident">vendor</span></span>(<span>config_path: Path,<br>fetcher: Callable[[str], bytes] = &lt;function fetch_url&gt;) ‑> <a title="bitrab.vendor.VendorResult" href="#bitrab.vendor.VendorResult">VendorResult</a></span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def vendor(config_path: Path, fetcher: Callable[[str], bytes] = fetch_url) -&gt; VendorResult:
+    &#34;&#34;&#34;Refresh every remote include reachable from *config_path*.&#34;&#34;&#34;
+    config_path = config_path.resolve()
+    root = project_root_for(config_path)
+    state = vendor_dir(root)
+    state.mkdir(parents=True, exist_ok=True)
+    with FileLock(state / &#34;vendor.lock.lock&#34;):
+        previous = load_lock(root)
+        pending = sorted(_discover_root_remotes(config_path))
+        payloads: dict[str, bytes] = {}
+        while pending:
+            url = pending.pop(0)
+            if url in payloads:
+                continue
+            data = fetcher(url)
+            payloads[url] = data
+            for include in _includes(_body(data, url)):
+                child = _remote_url(include)
+                if child and child not in payloads:
+                    pending.append(child)
+
+        now = datetime.now(UTC).isoformat(timespec=&#34;seconds&#34;).replace(&#34;+00:00&#34;, &#34;Z&#34;)
+        entries: list[VendorEntry] = []
+        added: list[str] = []
+        changed: list[str] = []
+        unchanged: list[str] = []
+        used_paths: dict[str, str] = {}
+        for url in sorted(payloads):
+            data = payloads[url]
+            digest = sha256_bytes(data)
+            old = previous.get(url)
+            relative_path = relative_payload_path(url)
+            relative = relative_path.as_posix()
+            if relative in used_paths and used_paths[relative] != url:
+                suffix = hashlib.sha256(url.encode(&#34;utf-8&#34;)).hexdigest()[:12]
+                relative_path = relative_path.with_name(f&#34;{relative_path.stem}.{suffix}{relative_path.suffix}&#34;)
+                relative = relative_path.as_posix()
+            used_paths[relative] = url
+            fetched_at = old.fetched_at if old and old.sha256 == digest else now
+            entry = VendorEntry(url, digest, relative, fetched_at)
+            _atomic_write(state / relative, data)
+            entries.append(entry)
+            if old is None:
+                added.append(url)
+            elif old.sha256 != digest:
+                changed.append(url)
+            else:
+                unchanged.append(url)
+        _atomic_write(lock_path(root), _toml(entries).encode(&#34;utf-8&#34;))
+    return VendorResult(tuple(entries), tuple(added), tuple(changed), tuple(unchanged))</code></pre>
+</details>
+<div class="desc"><p>Refresh every remote include reachable from <em>config_path</em>.</p></div>
+</dd>
+<dt id="bitrab.vendor.vendor_dir"><code class="name flex">
+<span>def <span class="ident">vendor_dir</span></span>(<span>project_root: Path) ‑> pathlib.Path</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def vendor_dir(project_root: Path) -&gt; Path:
+    &#34;&#34;&#34;Return the project&#39;s bitrab state directory.&#34;&#34;&#34;
+    return project_root.resolve() / &#34;.bitrab&#34;</code></pre>
+</details>
+<div class="desc"><p>Return the project's bitrab state directory.</p></div>
+</dd>
+</dl>
+</section>
+<section>
+<h2 class="section-title" id="header-classes">Classes</h2>
+<dl>
+<dt id="bitrab.vendor.VendorEntry"><code class="flex name class">
+<span>class <span class="ident">VendorEntry</span></span>
+<span>(</span><span>url: str, sha256: str, file: str, fetched_at: str)</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@dataclass(frozen=True)
+class VendorEntry:
+    &#34;&#34;&#34;One URL-to-file mapping recorded in ``vendor.lock``.&#34;&#34;&#34;
+
+    url: str
+    sha256: str
+    file: str
+    fetched_at: str</code></pre>
+</details>
+<div class="desc"><p>One URL-to-file mapping recorded in <code>vendor.lock</code>.</p></div>
+<h3>Instance variables</h3>
+<dl>
+<dt id="bitrab.vendor.VendorEntry.fetched_at"><code class="name">var <span class="ident">fetched_at</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorEntry.file"><code class="name">var <span class="ident">file</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorEntry.sha256"><code class="name">var <span class="ident">sha256</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorEntry.url"><code class="name">var <span class="ident">url</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+</dl>
+</dd>
+<dt id="bitrab.vendor.VendorResult"><code class="flex name class">
+<span>class <span class="ident">VendorResult</span></span>
+<span>(</span><span>entries: tuple[<a title="bitrab.vendor.VendorEntry" href="#bitrab.vendor.VendorEntry">VendorEntry</a>, ...],<br>added: tuple[str, ...],<br>changed: tuple[str, ...],<br>unchanged: tuple[str, ...])</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@dataclass(frozen=True)
+class VendorResult:
+    &#34;&#34;&#34;Summary returned by a vendor refresh.&#34;&#34;&#34;
+
+    entries: tuple[VendorEntry, ...]
+    added: tuple[str, ...]
+    changed: tuple[str, ...]
+    unchanged: tuple[str, ...]</code></pre>
+</details>
+<div class="desc"><p>Summary returned by a vendor refresh.</p></div>
+<h3>Instance variables</h3>
+<dl>
+<dt id="bitrab.vendor.VendorResult.added"><code class="name">var <span class="ident">added</span> : tuple[str, ...]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorResult.changed"><code class="name">var <span class="ident">changed</span> : tuple[str, ...]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorResult.entries"><code class="name">var <span class="ident">entries</span> : tuple[<a title="bitrab.vendor.VendorEntry" href="#bitrab.vendor.VendorEntry">VendorEntry</a>, ...]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.vendor.VendorResult.unchanged"><code class="name">var <span class="ident">unchanged</span> : tuple[str, ...]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+</dl>
+</dd>
+</dl>
+</section>
+</article>
+<nav id="sidebar">
+<div class="toc">
+<ul></ul>
+</div>
+<ul id="index">
+<li><h3>Super-module</h3>
+<ul>
+<li><code><a title="bitrab" href="index.html">bitrab</a></code></li>
+</ul>
+</li>
+<li><h3><a href="#header-functions">Functions</a></h3>
+<ul class="">
+<li><code><a title="bitrab.vendor.check_vendor" href="#bitrab.vendor.check_vendor">check_vendor</a></code></li>
+<li><code><a title="bitrab.vendor.entry_path" href="#bitrab.vendor.entry_path">entry_path</a></code></li>
+<li><code><a title="bitrab.vendor.fetch_url" href="#bitrab.vendor.fetch_url">fetch_url</a></code></li>
+<li><code><a title="bitrab.vendor.load_lock" href="#bitrab.vendor.load_lock">load_lock</a></code></li>
+<li><code><a title="bitrab.vendor.lock_path" href="#bitrab.vendor.lock_path">lock_path</a></code></li>
+<li><code><a title="bitrab.vendor.read_vendored" href="#bitrab.vendor.read_vendored">read_vendored</a></code></li>
+<li><code><a title="bitrab.vendor.relative_payload_path" href="#bitrab.vendor.relative_payload_path">relative_payload_path</a></code></li>
+<li><code><a title="bitrab.vendor.sha256_bytes" href="#bitrab.vendor.sha256_bytes">sha256_bytes</a></code></li>
+<li><code><a title="bitrab.vendor.vendor" href="#bitrab.vendor.vendor">vendor</a></code></li>
+<li><code><a title="bitrab.vendor.vendor_dir" href="#bitrab.vendor.vendor_dir">vendor_dir</a></code></li>
+</ul>
+</li>
+<li><h3><a href="#header-classes">Classes</a></h3>
+<ul>
+<li>
+<h4><code><a title="bitrab.vendor.VendorEntry" href="#bitrab.vendor.VendorEntry">VendorEntry</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.vendor.VendorEntry.fetched_at" href="#bitrab.vendor.VendorEntry.fetched_at">fetched_at</a></code></li>
+<li><code><a title="bitrab.vendor.VendorEntry.file" href="#bitrab.vendor.VendorEntry.file">file</a></code></li>
+<li><code><a title="bitrab.vendor.VendorEntry.sha256" href="#bitrab.vendor.VendorEntry.sha256">sha256</a></code></li>
+<li><code><a title="bitrab.vendor.VendorEntry.url" href="#bitrab.vendor.VendorEntry.url">url</a></code></li>
+</ul>
+</li>
+<li>
+<h4><code><a title="bitrab.vendor.VendorResult" href="#bitrab.vendor.VendorResult">VendorResult</a></code></h4>
+<ul class="">
+<li><code><a title="bitrab.vendor.VendorResult.added" href="#bitrab.vendor.VendorResult.added">added</a></code></li>
+<li><code><a title="bitrab.vendor.VendorResult.changed" href="#bitrab.vendor.VendorResult.changed">changed</a></code></li>
+<li><code><a title="bitrab.vendor.VendorResult.entries" href="#bitrab.vendor.VendorResult.entries">entries</a></code></li>
+<li><code><a title="bitrab.vendor.VendorResult.unchanged" href="#bitrab.vendor.VendorResult.unchanged">unchanged</a></code></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</nav>
+</main>
+<footer id="footer">
+<p>Generated by <a href="https://pdoc3.github.io/pdoc" title="pdoc: Python API documentation generator"><cite>pdoc</cite> 0.11.6</a>.</p>
+</footer>
+</body>
+</html>

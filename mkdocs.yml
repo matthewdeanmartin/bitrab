@@ -27,6 +27,7 @@ nav:
   - CLI reference: cli.md
   - Key concepts: concepts.md
   - Local vs GitLab: differences.md
+  - Upgrading: upgrading.md
   - Developer docs:
       - Overview: developer/index.md
       - Architecture: developer/architecture.md

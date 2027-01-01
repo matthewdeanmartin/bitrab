@@ -3,8 +3,8 @@
 Runs jobs in parallel via ProcessPoolExecutor, routing output through a
 multiprocessing.Manager().Queue() so the Textual app can display per-job logs.
 
-For CI mode (no TUI), jobs write to per-job log files and the files are printed
-to stdout after each stage completes.
+For CI mode (no TUI), jobs write to per-job log files and each file is printed
+to stdout when its job ends.
 
 Both modes are thin callback wrappers around :class:`StagePipelineRunner`.
 """
@@ -15,14 +15,15 @@ import contextlib
 import multiprocessing as mp
 import os
 import queue
-import signal
-import subprocess  # nosec
 import sys
 import threading
+import time
+from multiprocessing import resource_tracker
 from pathlib import Path
 from queue import Empty
 from typing import TYPE_CHECKING, Any
 
+from bitrab.console import safe_print
 from bitrab.execution.events import EventCollector
 from bitrab.execution.fingerprint import FingerprintManager
 from bitrab.execution.job import JobExecutor
@@ -70,14 +71,11 @@ def run_single_job_queued(
     executor: JobExecutor,
     job_dir: Path,
     output_queue: Any = None,
-    worker_pids: Any = None,
 ) -> list[RunResult]:
     """Worker function: runs one job, writes all output to the shared queue.
 
     Sends (job_name, text) tuples while running, then (job_name, None) as sentinel.
     """
-    if worker_pids is not None:
-        worker_pids[job.name] = os.getpid()
     writer = QueueWriter(output_queue, job.name)
     try:
         ctx = executor.build_context(job, job_dir=job_dir, output_writer=writer)
@@ -115,13 +113,11 @@ class TUICallbacks(PipelineCallbacks):
         self,
         app: PipelineApp,
         output_queue: Any,
-        worker_pids: Any,
         cancel_event: threading.Event,
         backend_label: str = "",
     ) -> None:
         self.app = app
         self.output_queue = output_queue
-        self.worker_pids = worker_pids
         self.cancel_event = cancel_event
         self.backend_label = backend_label
         self.active_jobs: set[str] = set()
@@ -160,6 +156,8 @@ class TUICallbacks(PipelineCallbacks):
                             self.app.call_from_thread(self.app.post_message, JobOutput(job_name, text))
                 except Empty:
                     pass
+                except RuntimeError:
+                    return  # the app has been closed
 
         self.serial_drain_thread = threading.Thread(target=drain_loop, daemon=True)
         self.serial_drain_thread.start()
@@ -208,18 +206,23 @@ class TUICallbacks(PipelineCallbacks):
         return run_single_job_queued
 
     def make_worker_args(self, job: JobConfig, job_dir: Path) -> dict[str, Any]:
-        return {"output_queue": self.output_queue, "worker_pids": self.worker_pids}
+        return {"output_queue": self.output_queue}
 
     def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -> None:
         # Drain any remaining queue items after serial execution
         self.drain_remaining()
 
     def poll_during_parallel(self, futures: dict[Any, JobConfig]) -> None:
-        """Drain the output queue while parallel futures are running."""
+        """Drain the output queue while parallel futures are running.
+
+        Bounded in time: a job that never stops printing must not keep the
+        scheduler from noticing that other jobs are done.
+        """
         from bitrab.tui.app import JobOutput
 
+        stop_at = time.monotonic() + 0.1
         try:
-            while True:
+            while time.monotonic() < stop_at:
                 job_name, text = self.output_queue.get(timeout=0.02)
                 if text is None:
                     self.active_jobs.discard(job_name)
@@ -247,67 +250,62 @@ class TUICallbacks(PipelineCallbacks):
 
 
 class CIFileCallbacks(PipelineCallbacks):
-    """Callbacks that write job output to files and print after each stage."""
+    """Callbacks that write job output to files and print each file when its job ends.
+
+    Jobs run at the same time but their logs never interleave.
+    """
 
     def __init__(self) -> None:
         self.log_paths: dict[str, Path] = {}
         self.open_writers: dict[str, Any] = {}
-        self.current_stage_jobs: list[JobConfig] = []
 
     def on_pipeline_start(self, pipeline: PipelineConfig, max_workers: int) -> None:
-        print("🚀 Starting pipeline (CI mode - parallel jobs, sequential stages)")
-        print(f"📋 Stages: {', '.join(pipeline.stages)}")
+        safe_print("🚀 Starting pipeline (CI mode: each job's log is printed when it ends)")
+        safe_print(f"📋 Stages: {', '.join(pipeline.stages)}")
 
     def on_pipeline_complete(self, success: bool) -> None:
         if success:
-            print("\n🎉 Pipeline completed successfully!")
+            safe_print("\n🎉 Pipeline completed successfully!")
 
     def on_stage_start(self, stage: str, jobs: list[JobConfig]) -> None:
-        self.current_stage_jobs = jobs
-        self.log_paths = {}
-        print(f"\n🎯 Stage: {stage} ({len(jobs)} job(s) running in parallel)")
+        safe_print(f"\n🎯 Stage: {stage} ({len(jobs)} job(s))")
 
     def on_stage_skip(self, stage: str) -> None:
-        print(f"⏭️  Skipping empty stage: {stage}")
+        safe_print(f"⏭️  Skipping empty stage: {stage}")
 
     def on_job_start(self, job: JobConfig) -> None:
-        print(f"  ▶ {job.name}")
+        safe_print(f"  ▶ {job.name}", flush=True)
 
     def on_job_complete(self, outcome: JobOutcome) -> None:
-        writer = self.open_writers.pop(outcome.job.name, None)
+        job = outcome.job
+        writer = self.open_writers.pop(job.name, None)
         if writer is not None:
             with contextlib.suppress(OSError):
                 writer.close()
 
+        if outcome.memoized:
+            status = "↷"
+        elif outcome.allowed_failure:
+            status = "⚠️"
+        else:
+            status = "✅" if outcome.success else "❌"
+        safe_print(f"\n{'=' * 60}")
+        safe_print(f"{status} Job: {job.name} (stage: {job.stage})")
+        safe_print(f"{'=' * 60}")
+        log_path = self.log_paths.get(job.name)
+        if outcome.memoized:
+            safe_print("(cached — fingerprint unchanged, execution skipped)")
+        elif log_path is not None and log_path.exists():
+            safe_print(log_path.read_text(encoding="utf-8"))
+        else:
+            safe_print("(no output)")
+        if outcome.error is not None:
+            safe_print(f"{status} {outcome.error}")
+        sys.stdout.flush()
+
     def on_stage_complete(self, stage: str, outcomes: list[JobOutcome]) -> None:
-        # Belt-and-braces: close anything still open after the stage finishes.
-        for name in list(self.open_writers):
-            writer = self.open_writers.pop(name)
-            with contextlib.suppress(OSError):
-                writer.close()
-
-        failures = {o.job.name for o in outcomes if not o.success}
-        cached = {o.job.name for o in outcomes if o.memoized}
-        for job in self.current_stage_jobs:
-            log_path = self.log_paths.get(job.name)
-            if job.name in cached:
-                status = "↷"
-            elif job.name in failures:
-                status = "❌"
-            else:
-                status = "✅"
-            print(f"\n{'=' * 60}")
-            print(f"{status} Job: {job.name} (stage: {stage})")
-            print(f"{'=' * 60}")
-            if job.name in cached:
-                print("(cached — fingerprint unchanged, execution skipped)")
-            elif log_path and log_path.exists():
-                print(log_path.read_text(encoding="utf-8"))
-            else:
-                print("(no output)")
-
-        if failures:
-            print(f"\n🛑 Stage {stage} failed. Stopping pipeline.")
+        if any(not outcome.success for outcome in outcomes):
+            safe_print(f"\n🛑 Failures in stage: {stage}")
 
     def make_output_writer(self, job: JobConfig, job_dir: Path) -> Any:
         log_path = job_dir / "output.log"
@@ -364,8 +362,6 @@ class TUIOrchestrator:
 
         # Cancel/control state
         self.cancel_event: threading.Event = threading.Event()
-        # job_name -> worker OS PID (populated via Manager().dict() in parallel path)
-        self.worker_pids: dict[str, int] = {}
         # Structured event collector (populated per execution)
         self.event_collector_instance: EventCollector | None = None
 
@@ -381,29 +377,21 @@ class TUIOrchestrator:
     def reset(self) -> None:
         """Reset orchestrator state for a fresh pipeline run."""
         self.cancel_event.clear()
-        self.worker_pids = {}
+        self.job_executor.cancelled_jobs = {}
 
     def cancel_pipeline(self) -> None:
         """Signal the pipeline to stop after the current stage completes."""
         self.cancel_event.set()
 
     def cancel_job(self, job_name: str) -> None:
-        """Best-effort: send SIGTERM/taskkill to the worker process running job_name."""
-        pid = self.worker_pids.get(job_name)
-        if pid is None:
-            return
-        try:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], check=False, capture_output=True)  # nosec
-            else:
-                os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
+        """Ask one running job to stop, along with everything it started."""
+        self.job_executor.cancelled_jobs[job_name] = True
 
     def run_job_inline(self, job: JobConfig, app: PipelineApp) -> None:
         """Run a single job inline in the calling thread (for restart-job)."""
         from bitrab.tui.app import JobOutput, JobStatusChanged
 
+        self.job_executor.cancelled_jobs.pop(job.name, None)
         output_queue: Any = queue.Queue()
         job_dir = self.job_executor.project_dir / ".bitrab" / sanitize_job_name(job.name)
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -436,6 +424,16 @@ class TUIOrchestrator:
             drain_thread.join(timeout=0.5)
             self.drain_queue_sync(output_queue, app, JobOutput)
 
+    def prepare_for_tui(self) -> None:
+        """Start multiprocessing's helper process.  Must be called before the app runs.
+
+        On POSIX, starting worker processes needs this helper, and starting the helper
+        needs a real ``sys.stderr``.  Textual replaces that with an object that has no
+        file descriptor, so doing it later fails.
+        """
+        if sys.platform != "win32" and self.parallel_backend.backend == "process":
+            resource_tracker.ensure_running()
+
     def execute_pipeline_tui(self, pipeline: PipelineConfig, app: PipelineApp) -> None:
         """Execute pipeline with live output routed to Textual TUI."""
         use_threads = self.parallel_backend.backend == "thread"
@@ -444,14 +442,12 @@ class TUIOrchestrator:
             # Threads share memory — a plain queue.Queue avoids the Manager
             # process hop and gives lower-latency streaming to the TUI.
             output_queue: Any = queue.Queue()
-            worker_pids: Any = {}
+            self.job_executor.cancelled_jobs = {}
             mgr = None
         else:
             mgr = self.mp_ctx.Manager()
             output_queue = mgr.Queue()
-            worker_pids = mgr.dict()
-
-        self.worker_pids = worker_pids
+            self.job_executor.cancelled_jobs = mgr.dict()
 
         mdop = self.maximum_degree_of_parallelism
         if mdop == 1:
@@ -461,7 +457,7 @@ class TUIOrchestrator:
         else:
             backend_label = f"processes × {mdop}"
 
-        tui_callbacks = TUICallbacks(app, output_queue, worker_pids, self.cancel_event, backend_label)
+        tui_callbacks = TUICallbacks(app, output_queue, self.cancel_event, backend_label)
         self.event_collector_instance = EventCollector(inner=tui_callbacks)
 
         try:
@@ -478,6 +474,8 @@ class TUIOrchestrator:
             runner.execute_pipeline(pipeline)
         finally:
             if mgr is not None:
+                # The proxies die with the manager; restarting a single job still works.
+                self.job_executor.cancelled_jobs = {}
                 mgr.shutdown()
 
     def execute_pipeline_ci(self, pipeline: PipelineConfig) -> None:
@@ -494,9 +492,10 @@ class TUIOrchestrator:
             worktree_config=self.worktree_config,
             fingerprints=self.fingerprints,
         )
-        runner.execute_pipeline(pipeline)
-        summary = self.event_collector_instance.summary()
-        print(summary.format_text())
+        try:
+            runner.execute_pipeline(pipeline)
+        finally:
+            safe_print(self.event_collector_instance.summary().format_text())
 
     def drain_queue_sync(self, output_queue: Any, app: PipelineApp, job_output_cls: Any) -> None:
         """Drain remaining items from queue after single-job inline execution."""

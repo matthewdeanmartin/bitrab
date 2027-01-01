@@ -101,9 +101,7 @@ The BITRAB_TUI_FORCE env var overrides this for testing/debugging.</p></div>
         return False
     if is_ci_mode():
         return False
-    if not is_tty():
-        return False
-    return True</code></pre>
+    return is_tty()</code></pre>
 </details>
 <div class="desc"><p>Return True if the Textual TUI should be used for this run.</p>
 <p>Priority (first match wins):

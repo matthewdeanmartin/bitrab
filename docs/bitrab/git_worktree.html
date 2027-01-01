@@ -109,13 +109,13 @@ we recover.</p>
     # `git worktree add` fail.  We try git first (so the metadata is cleaned),
     # then fall back to a plain directory removal.
     if target.exists():
-        _run_git([&#34;worktree&#34;, &#34;remove&#34;, &#34;--force&#34;, str(target)], cwd=project_dir)
+        run_git([&#34;worktree&#34;, &#34;remove&#34;, &#34;--force&#34;, str(target)], cwd=project_dir)
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
     # Prune dangling metadata in case a previous run left orphans behind.
-    _run_git([&#34;worktree&#34;, &#34;prune&#34;], cwd=project_dir)
+    run_git([&#34;worktree&#34;, &#34;prune&#34;], cwd=project_dir)
 
-    result = _run_git(
+    result = run_git(
         [&#34;worktree&#34;, &#34;add&#34;, &#34;--detach&#34;, str(target)],
         cwd=project_dir,
     )
@@ -156,7 +156,7 @@ a previous crashed run) it is removed first.</p></div>
     if not is_git_available():
         return False
     try:
-        result = _run_git([&#34;rev-parse&#34;, &#34;--is-inside-work-tree&#34;], cwd=project_dir)
+        result = run_git([&#34;rev-parse&#34;, &#34;--is-inside-work-tree&#34;], cwd=project_dir)
     except (OSError, FileNotFoundError):
         return False
     return result.returncode == 0 and result.stdout.strip() == &#34;true&#34;</code></pre>
@@ -179,7 +179,7 @@ a previous crashed run) it is removed first.</p></div>
     &#34;&#34;&#34;
     if not can_use_worktrees(project_dir):
         return False
-    result = _run_git([&#34;status&#34;, &#34;--porcelain&#34;], cwd=project_dir)
+    result = run_git([&#34;status&#34;, &#34;--porcelain&#34;], cwd=project_dir)
     return result.returncode == 0 and bool(result.stdout.strip())</code></pre>
 </details>
 <div class="desc"><p>Return True if the repo has uncommitted changes or untracked files.</p>
@@ -220,7 +220,7 @@ def job_worktree(project_dir: Path, name: str, root: Path | None = None) -&gt; I
     Called by ``bitrab folder clean``.  Safe to run when no worktrees exist.
     &#34;&#34;&#34;
     if is_git_repo(project_dir):
-        _run_git([&#34;worktree&#34;, &#34;prune&#34;], cwd=project_dir)
+        run_git([&#34;worktree&#34;, &#34;prune&#34;], cwd=project_dir)
     resolved_root = worktree_root(project_dir, root=root)
     if resolved_root.exists():
         shutil.rmtree(resolved_root, ignore_errors=True)</code></pre>
@@ -245,7 +245,7 @@ Safe to run when no worktrees exist.</p></div>
     braces step in case git left artifacts behind (happens occasionally on
     Windows when a subprocess still holds a handle).
     &#34;&#34;&#34;
-    _run_git(
+    run_git(
         [&#34;worktree&#34;, &#34;remove&#34;, &#34;--force&#34;, str(ctx.worktree_path)],
         cwd=ctx.project_dir,
     )
@@ -258,6 +258,55 @@ Safe to run when no worktrees exist.</p></div>
 braces step in case git left artifacts behind (happens occasionally on
 Windows when a subprocess still holds a handle).</p></div>
 </dd>
+<dt id="bitrab.git_worktree.run_git"><code class="name flex">
+<span>def <span class="ident">run_git</span></span>(<span>args: list[str], cwd: Path) ‑> subprocess.CompletedProcess[str]</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def run_git(args: list[str], cwd: Path) -&gt; subprocess.CompletedProcess[str]:
+    &#34;&#34;&#34;Run ``git`` with *args* in *cwd*, capturing output as text.&#34;&#34;&#34;
+    return subprocess.run(  # nosec
+        [&#34;git&#34;, *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )</code></pre>
+</details>
+<div class="desc"><p>Run <code>git</code> with <em>args</em> in <em>cwd</em>, capturing output as text.</p></div>
+</dd>
+<dt id="bitrab.git_worktree.sanitize_name"><code class="name flex">
+<span>def <span class="ident">sanitize_name</span></span>(<span>name: str) ‑> str</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">def sanitize_name(name: str) -&gt; str:
+    &#34;&#34;&#34;Replace filesystem-hostile characters with underscores.
+
+    Worktree directories are named after job names, which can contain matrix
+    labels like ``build: [OS=linux, PY=3.11]`` or slashes like ``test 1/3``.
+    Long matrix labels are truncated and given a stable hash suffix so two
+    distinct combos can&#39;t collide on the filesystem.
+    &#34;&#34;&#34;
+    cleaned = sanitize_job_name(name, for_worktree=True)
+    if len(cleaned) &lt;= MAX_WORKTREE_NAME_LEN:
+        return cleaned
+    digest = hashlib.sha1(name.encode(&#34;utf-8&#34;), usedforsecurity=False).hexdigest()[:8]
+    head_len = MAX_WORKTREE_NAME_LEN - len(digest) - 1  # -1 for the underscore separator
+    return f&#34;{cleaned[:head_len]}_{digest}&#34;</code></pre>
+</details>
+<div class="desc"><p>Replace filesystem-hostile characters with underscores.</p>
+<p>Worktree directories are named after job names, which can contain matrix
+labels like <code>build: [OS=linux, PY=3.11]</code> or slashes like <code>test 1/3</code>.
+Long matrix labels are truncated and given a stable hash suffix so two
+distinct combos can't collide on the filesystem.</p></div>
+</dd>
 <dt id="bitrab.git_worktree.worktree_path_for"><code class="name flex">
 <span>def <span class="ident">worktree_path_for</span></span>(<span>project_dir: Path, name: str, root: Path | None = None) ‑> pathlib.Path</span>
 </code></dt>
@@ -268,7 +317,7 @@ Windows when a subprocess still holds a handle).</p></div>
 </summary>
 <pre><code class="python">def worktree_path_for(project_dir: Path, name: str, root: Path | None = None) -&gt; Path:
     &#34;&#34;&#34;Compute the worktree directory for a job name (without creating it).&#34;&#34;&#34;
-    return worktree_root(project_dir, root=root) / _sanitize_name(name)</code></pre>
+    return worktree_root(project_dir, root=root) / sanitize_name(name)</code></pre>
 </details>
 <div class="desc"><p>Compute the worktree directory for a job name (without creating it).</p></div>
 </dd>
@@ -282,7 +331,7 @@ Windows when a subprocess still holds a handle).</p></div>
 </summary>
 <pre><code class="python">def worktree_root(project_dir: Path, root: Path | None = None) -&gt; Path:
     &#34;&#34;&#34;Directory that holds all per-job worktrees.&#34;&#34;&#34;
-    return root if root is not None else project_dir / _WORKTREES_SUBDIR</code></pre>
+    return root if root is not None else project_dir / WORKTREES_SUBDIR</code></pre>
 </details>
 <div class="desc"><p>Directory that holds all per-job worktrees.</p></div>
 </dd>
@@ -343,6 +392,8 @@ class WorktreeContext:
 <li><code><a title="bitrab.git_worktree.job_worktree" href="#bitrab.git_worktree.job_worktree">job_worktree</a></code></li>
 <li><code><a title="bitrab.git_worktree.prune_worktrees" href="#bitrab.git_worktree.prune_worktrees">prune_worktrees</a></code></li>
 <li><code><a title="bitrab.git_worktree.remove_worktree" href="#bitrab.git_worktree.remove_worktree">remove_worktree</a></code></li>
+<li><code><a title="bitrab.git_worktree.run_git" href="#bitrab.git_worktree.run_git">run_git</a></code></li>
+<li><code><a title="bitrab.git_worktree.sanitize_name" href="#bitrab.git_worktree.sanitize_name">sanitize_name</a></code></li>
 <li><code><a title="bitrab.git_worktree.worktree_path_for" href="#bitrab.git_worktree.worktree_path_for">worktree_path_for</a></code></li>
 <li><code><a title="bitrab.git_worktree.worktree_root" href="#bitrab.git_worktree.worktree_root">worktree_root</a></code></li>
 </ul>

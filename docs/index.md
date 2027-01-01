@@ -8,7 +8,7 @@ The value proposition is speed:
 - test CI changes before pushing
 - reuse `.gitlab-ci.yml` outside GitLab
 - cut "push, wait, repeat" cycle time
-- reduce CI startup overhead by running several jobs in parallel inside one host or container
+- cut CI startup overhead by running several jobs in parallel inside one runner
 
 ## What bitrab does well
 
@@ -44,6 +44,7 @@ bitrab is the better fit.[^loader][^runner][^capabilities]
 - [CLI reference](cli.md)
 - [Key concepts](concepts.md)
 - [Local vs GitLab differences](differences.md)
+- [Upgrading](upgrading.md)
 
 [^loader]:
 Source: [bitrab/config/loader.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/config/loader.py)

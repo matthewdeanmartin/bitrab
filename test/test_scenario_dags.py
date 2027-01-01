@@ -446,9 +446,9 @@ class TestScenario4LifeCI:
     def test_three_ingest_sources_no_needs(self, tmp_path):
         write(tmp_path, self.CI)
         p = pipeline(tmp_path)
-        assert needs(p, "ingest_strava") == []
-        assert needs(p, "ingest_github") == []
-        assert needs(p, "ingest_mastodon") == []
+        assert needs(p, "ingest_strava") is None
+        assert needs(p, "ingest_github") is None
+        assert needs(p, "ingest_mastodon") is None
 
     def test_score_day_waits_for_all_ingests(self, tmp_path):
         write(tmp_path, self.CI)

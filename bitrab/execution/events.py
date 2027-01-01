@@ -263,7 +263,7 @@ class PipelineSummary:
     @classmethod
     def from_events(cls, events: list[PipelineEvent]) -> PipelineSummary:
         """Construct a summary from a chronological list of events."""
-        success = True
+        success = False  # until the pipeline reports otherwise
         total_duration = 0.0
         cancelled = False
         awaiting_manual = False

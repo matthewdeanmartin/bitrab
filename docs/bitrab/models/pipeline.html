@@ -46,6 +46,96 @@ el.replaceWith(d);
 <section>
 <h2 class="section-title" id="header-classes">Classes</h2>
 <dl>
+<dt id="bitrab.models.pipeline.CacheConfig"><code class="flex name class">
+<span>class <span class="ident">CacheConfig</span></span>
+<span>(</span><span>paths: list[str] = &lt;factory&gt;,<br>key: str | None = None,<br>key_files: list[str] = &lt;factory&gt;,<br>key_prefix: str = '',<br>policy: str = 'pull-push',<br>when: str = 'on_success')</span>
+</code></dt>
+<dd>
+<details class="source">
+<summary>
+<span>Expand source code</span>
+</summary>
+<pre><code class="python">@dataclass
+class CacheConfig:
+    &#34;&#34;&#34;
+    Configuration for a single ``cache:`` entry on a job.
+
+    GitLab allows a job to declare up to four cache entries; each entry has
+    its own key, paths, policy, and when-condition.
+
+    Attributes:
+        paths: Glob patterns (relative to the project dir) to cache.
+        key: Literal cache key; may contain ``$VAR`` / ``${VAR}`` references
+            expanded against the job&#39;s environment. ``None`` when the key is
+            derived from ``key_files`` or left as GitLab&#39;s ``default``.
+        key_files: ``key: files:`` — the key is a SHA of these files&#39;
+            contents (GitLab allows at most two files).
+        key_prefix: ``key: prefix:`` — prepended to the computed file hash.
+        policy: ``pull-push`` (default), ``pull`` (restore only), or
+            ``push`` (save only).
+        when: ``on_success`` (default), ``on_failure``, or ``always`` —
+            controls whether the cache is saved after the job.
+    &#34;&#34;&#34;
+
+    paths: list[str] = field(default_factory=list)
+    key: str | None = None
+    key_files: list[str] = field(default_factory=list)
+    key_prefix: str = &#34;&#34;
+    policy: str = &#34;pull-push&#34;  # pull-push | pull | push
+    when: str = &#34;on_success&#34;  # on_success | on_failure | always</code></pre>
+</details>
+<div class="desc"><p>Configuration for a single <code>cache:</code> entry on a job.</p>
+<p>GitLab allows a job to declare up to four cache entries; each entry has
+its own key, paths, policy, and when-condition.</p>
+<dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
+<dt><strong><code>paths</code></strong></dt>
+<dd>Glob patterns (relative to the project dir) to cache.</dd>
+<dt><strong><code>key</code></strong></dt>
+<dd>Literal cache key; may contain <code>$VAR</code> / <code>${VAR}</code> references
+expanded against the job's environment. <code>None</code> when the key is
+derived from <code>key_files</code> or left as GitLab's <code>default</code>.</dd>
+<dt><strong><code>key_files</code></strong></dt>
+<dd><code>key: files:</code> — the key is a SHA of these files'
+contents (GitLab allows at most two files).</dd>
+<dt><strong><code>key_prefix</code></strong></dt>
+<dd><code>key: prefix:</code> — prepended to the computed file hash.</dd>
+<dt><strong><code>policy</code></strong></dt>
+<dd><code>pull-push</code> (default), <code>pull</code> (restore only), or
+<code>push</code> (save only).</dd>
+<dt><strong><code>when</code></strong></dt>
+<dd><code>on_success</code> (default), <code>on_failure</code>, or <code>always</code> —
+controls whether the cache is saved after the job.</dd>
+</dl></div>
+<h3>Instance variables</h3>
+<dl>
+<dt id="bitrab.models.pipeline.CacheConfig.key"><code class="name">var <span class="ident">key</span> : str | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.CacheConfig.key_files"><code class="name">var <span class="ident">key_files</span> : list[str]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.CacheConfig.key_prefix"><code class="name">var <span class="ident">key_prefix</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.CacheConfig.paths"><code class="name">var <span class="ident">paths</span> : list[str]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.CacheConfig.policy"><code class="name">var <span class="ident">policy</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.CacheConfig.when"><code class="name">var <span class="ident">when</span> : str</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+</dl>
+</dd>
 <dt id="bitrab.models.pipeline.DefaultConfig"><code class="flex name class">
 <span>class <span class="ident">DefaultConfig</span></span>
 <span>(</span><span>before_script: list[str] = &lt;factory&gt;,<br>after_script: list[str] = &lt;factory&gt;,<br>variables: dict[str, str] = &lt;factory&gt;)</span>
@@ -71,8 +161,9 @@ class DefaultConfig:
     variables: dict[str, str] = field(default_factory=dict)</code></pre>
 </details>
 <div class="desc"><p>Default configuration that can be inherited by jobs.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>before_script</code></strong></dt>
 <dd>Default scripts to run before job scripts.</dd>
 <dt><strong><code>after_script</code></strong></dt>
@@ -98,7 +189,7 @@ class DefaultConfig:
 </dd>
 <dt id="bitrab.models.pipeline.JobConfig"><code class="flex name class">
 <span>class <span class="ident">JobConfig</span></span>
-<span>(</span><span>name: str,<br>stage: str = 'test',<br>script: list[str] = &lt;factory&gt;,<br>variables: dict[str, str] = &lt;factory&gt;,<br>before_script: list[str] = &lt;factory&gt;,<br>after_script: list[str] = &lt;factory&gt;,<br>retry_max: int = 0,<br>retry_when: list[str] = &lt;factory&gt;,<br>retry_exit_codes: list[int] = &lt;factory&gt;,<br>allow_failure: bool = False,<br>allow_failure_exit_codes: list[int] = &lt;factory&gt;,<br>when: str = 'on_success',<br>rules: list[<a title="bitrab.models.pipeline.RuleConfig" href="#bitrab.models.pipeline.RuleConfig">RuleConfig</a>] = &lt;factory&gt;,<br>needs: list[str] = &lt;factory&gt;,<br>timeout: float | None = None,<br>artifacts_paths: list[str] = &lt;factory&gt;,<br>artifacts_when: str = 'on_success',<br>artifacts_dotenv: str | None = None,<br>dependencies: list[str] | None = None,<br>parallel_total: int = 0,<br>parallel_index: int = 0)</span>
+<span>(</span><span>name: str,<br>stage: str = 'test',<br>script: list[str] = &lt;factory&gt;,<br>variables: dict[str, str] = &lt;factory&gt;,<br>before_script: list[str] = &lt;factory&gt;,<br>after_script: list[str] = &lt;factory&gt;,<br>retry_max: int = 0,<br>retry_when: list[str] = &lt;factory&gt;,<br>retry_exit_codes: list[int] = &lt;factory&gt;,<br>allow_failure: bool = False,<br>allow_failure_exit_codes: list[int] = &lt;factory&gt;,<br>when: str = 'on_success',<br>rules: list[<a title="bitrab.models.pipeline.RuleConfig" href="#bitrab.models.pipeline.RuleConfig">RuleConfig</a>] = &lt;factory&gt;,<br>needs: list[str] | None = None,<br>needs_without_artifacts: list[str] = &lt;factory&gt;,<br>timeout: float | None = None,<br>artifacts_paths: list[str] = &lt;factory&gt;,<br>artifacts_when: str = 'on_success',<br>artifacts_dotenv: str | None = None,<br>dependencies: list[str] | None = None,<br>cache: list[<a title="bitrab.models.pipeline.CacheConfig" href="#bitrab.models.pipeline.CacheConfig">CacheConfig</a>] = &lt;factory&gt;,<br>only_refs: list[str] | None = None,<br>except_refs: list[str] | None = None,<br>unsupported: list[str] = &lt;factory&gt;,<br>resource_group: str | None = None,<br>parallel_total: int = 0,<br>parallel_index: int = 0)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -141,8 +232,11 @@ class JobConfig:
     # rules: list of conditional rules
     rules: list[RuleConfig] = field(default_factory=list)
 
-    # DAG execution: explicit job dependencies (bypasses stage ordering)
-    needs: list[str] = field(default_factory=list)
+    # DAG execution: explicit job dependencies (bypasses stage ordering).
+    # None = keyword absent, wait for all earlier stages; [] = start immediately.
+    needs: list[str] | None = None
+    # the needs entries marked `artifacts: false`
+    needs_without_artifacts: list[str] = field(default_factory=list)
 
     # timeout: maximum seconds the job may run (None = no limit)
     timeout: float | None = None
@@ -158,6 +252,22 @@ class JobConfig:
     # None = inherit all (GitLab default); [] = no artifacts
     dependencies: list[str] | None = None
 
+    # cache: entries restored before before_script and saved after scripts.
+    # Job-level cache: overrides the top-level default wholesale (no merge);
+    # an empty list means caching is disabled for this job.
+    cache: list[CacheConfig] = field(default_factory=list)
+
+    # only/except: deprecated ref filters (None = keyword not used)
+    only_refs: list[str] | None = None
+    except_refs: list[str] | None = None
+
+    # unsupported: keywords that make this job impossible to run faithfully here.
+    # A run that would start such a job is refused.
+    unsupported: list[str] = field(default_factory=list)
+
+    # resource_group: jobs sharing a name serialize across runs/processes.
+    resource_group: str | None = None
+
     # parallel: job duplication / matrix expansion
     # parallel_total: total number of parallel instances (set by parallel: N or matrix expansion)
     # parallel_index: 1-based index of this instance within the parallel group
@@ -166,8 +276,9 @@ class JobConfig:
     parallel_index: int = 0</code></pre>
 </details>
 <div class="desc"><p>Configuration for a single job.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>name</code></strong></dt>
 <dd>The name of the job.</dd>
 <dt><strong><code>stage</code></strong></dt>
@@ -211,7 +322,15 @@ class JobConfig:
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
+<dt id="bitrab.models.pipeline.JobConfig.cache"><code class="name">var <span class="ident">cache</span> : list[<a title="bitrab.models.pipeline.CacheConfig" href="#bitrab.models.pipeline.CacheConfig">CacheConfig</a>]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 <dt id="bitrab.models.pipeline.JobConfig.dependencies"><code class="name">var <span class="ident">dependencies</span> : list[str] | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.JobConfig.except_refs"><code class="name">var <span class="ident">except_refs</span> : list[str] | None</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -219,7 +338,15 @@ class JobConfig:
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
-<dt id="bitrab.models.pipeline.JobConfig.needs"><code class="name">var <span class="ident">needs</span> : list[str]</code></dt>
+<dt id="bitrab.models.pipeline.JobConfig.needs"><code class="name">var <span class="ident">needs</span> : list[str] | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.JobConfig.needs_without_artifacts"><code class="name">var <span class="ident">needs_without_artifacts</span> : list[str]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.JobConfig.only_refs"><code class="name">var <span class="ident">only_refs</span> : list[str] | None</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -228,6 +355,10 @@ class JobConfig:
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 <dt id="bitrab.models.pipeline.JobConfig.parallel_total"><code class="name">var <span class="ident">parallel_total</span> : int</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.JobConfig.resource_group"><code class="name">var <span class="ident">resource_group</span> : str | None</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -259,6 +390,10 @@ class JobConfig:
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
+<dt id="bitrab.models.pipeline.JobConfig.unsupported"><code class="name">var <span class="ident">unsupported</span> : list[str]</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 <dt id="bitrab.models.pipeline.JobConfig.variables"><code class="name">var <span class="ident">variables</span> : dict[str, str]</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
@@ -271,7 +406,7 @@ class JobConfig:
 </dd>
 <dt id="bitrab.models.pipeline.PipelineConfig"><code class="flex name class">
 <span>class <span class="ident">PipelineConfig</span></span>
-<span>(</span><span>stages: list[str] = &lt;factory&gt;,<br>variables: dict[str, str] = &lt;factory&gt;,<br>default: <a title="bitrab.models.pipeline.DefaultConfig" href="#bitrab.models.pipeline.DefaultConfig">DefaultConfig</a> = &lt;factory&gt;,<br>jobs: list[<a title="bitrab.models.pipeline.JobConfig" href="#bitrab.models.pipeline.JobConfig">JobConfig</a>] = &lt;factory&gt;)</span>
+<span>(</span><span>stages: list[str] = &lt;factory&gt;,<br>variables: dict[str, str] = &lt;factory&gt;,<br>default: <a title="bitrab.models.pipeline.DefaultConfig" href="#bitrab.models.pipeline.DefaultConfig">DefaultConfig</a> = &lt;factory&gt;,<br>jobs: list[<a title="bitrab.models.pipeline.JobConfig" href="#bitrab.models.pipeline.JobConfig">JobConfig</a>] = &lt;factory&gt;,<br>workflow_skipped: bool = False)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -293,11 +428,13 @@ class PipelineConfig:
     stages: list[str] = field(default_factory=lambda: [&#34;test&#34;])
     variables: dict[str, str] = field(default_factory=dict)
     default: DefaultConfig = field(default_factory=DefaultConfig)
-    jobs: list[JobConfig] = field(default_factory=list)</code></pre>
+    jobs: list[JobConfig] = field(default_factory=list)
+    workflow_skipped: bool = False</code></pre>
 </details>
 <div class="desc"><p>Complete pipeline configuration.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>stages</code></strong></dt>
 <dd>List of pipeline stages.</dd>
 <dt><strong><code>variables</code></strong></dt>
@@ -325,11 +462,15 @@ class PipelineConfig:
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
+<dt id="bitrab.models.pipeline.PipelineConfig.workflow_skipped"><code class="name">var <span class="ident">workflow_skipped</span> : bool</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
 </dl>
 </dd>
 <dt id="bitrab.models.pipeline.RuleConfig"><code class="flex name class">
 <span>class <span class="ident">RuleConfig</span></span>
-<span>(</span><span>if_expr: str | None = None,<br>when: str | None = None,<br>allow_failure: bool | None = None,<br>variables: dict[str, str] = &lt;factory&gt;,<br>needs: list[str] | None = None,<br>exists: list[str] | None = None)</span>
+<span>(</span><span>if_expr: str | None = None,<br>when: str | None = None,<br>allow_failure: bool | None = None,<br>variables: dict[str, str] = &lt;factory&gt;,<br>needs: list[str] | None = None,<br>needs_without_artifacts: list[str] = &lt;factory&gt;,<br>exists: list[str] | None = None,<br>changes: list[str] | None = None,<br>compare_to: str | None = None)</span>
 </code></dt>
 <dd>
 <details class="source">
@@ -347,6 +488,9 @@ class RuleConfig:
         allow_failure: Override allow_failure if rule matches.
         variables: Variables to inject if rule matches.
         needs: Override needs if rule matches.
+        needs_without_artifacts: The ``needs`` entries marked ``artifacts: false``.
+        changes: Project-relative patterns matched against the local git change set.
+        compare_to: Optional git ref overriding the local changes baseline for this rule.
     &#34;&#34;&#34;
 
     if_expr: str | None = None
@@ -354,11 +498,15 @@ class RuleConfig:
     allow_failure: bool | None = None
     variables: dict[str, str] = field(default_factory=dict)
     needs: list[str] | None = None
-    exists: list[str] | None = None</code></pre>
+    needs_without_artifacts: list[str] = field(default_factory=list)
+    exists: list[str] | None = None
+    changes: list[str] | None = None
+    compare_to: str | None = None</code></pre>
 </details>
 <div class="desc"><p>Configuration for a single rule in a job.</p>
-<h2 id="attributes">Attributes</h2>
 <dl>
+<dt>Attributes</dt>
+<dt>-----=</dt>
 <dt><strong><code>if_expr</code></strong></dt>
 <dd>Expression to evaluate (e.g. '$CI_COMMIT_TAG').</dd>
 <dt><strong><code>when</code></strong></dt>
@@ -369,10 +517,24 @@ class RuleConfig:
 <dd>Variables to inject if rule matches.</dd>
 <dt><strong><code>needs</code></strong></dt>
 <dd>Override needs if rule matches.</dd>
+<dt><strong><code>needs_without_artifacts</code></strong></dt>
+<dd>The <code>needs</code> entries marked <code>artifacts: false</code>.</dd>
+<dt><strong><code>changes</code></strong></dt>
+<dd>Project-relative patterns matched against the local git change set.</dd>
+<dt><strong><code>compare_to</code></strong></dt>
+<dd>Optional git ref overriding the local changes baseline for this rule.</dd>
 </dl></div>
 <h3>Instance variables</h3>
 <dl>
 <dt id="bitrab.models.pipeline.RuleConfig.allow_failure"><code class="name">var <span class="ident">allow_failure</span> : bool | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.RuleConfig.changes"><code class="name">var <span class="ident">changes</span> : list[str] | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.RuleConfig.compare_to"><code class="name">var <span class="ident">compare_to</span> : str | None</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -385,6 +547,10 @@ class RuleConfig:
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
 <dt id="bitrab.models.pipeline.RuleConfig.needs"><code class="name">var <span class="ident">needs</span> : list[str] | None</code></dt>
+<dd>
+<div class="desc"><p>The type of the None singleton.</p></div>
+</dd>
+<dt id="bitrab.models.pipeline.RuleConfig.needs_without_artifacts"><code class="name">var <span class="ident">needs_without_artifacts</span> : list[str]</code></dt>
 <dd>
 <div class="desc"><p>The type of the None singleton.</p></div>
 </dd>
@@ -414,6 +580,17 @@ class RuleConfig:
 <li><h3><a href="#header-classes">Classes</a></h3>
 <ul>
 <li>
+<h4><code><a title="bitrab.models.pipeline.CacheConfig" href="#bitrab.models.pipeline.CacheConfig">CacheConfig</a></code></h4>
+<ul class="two-column">
+<li><code><a title="bitrab.models.pipeline.CacheConfig.key" href="#bitrab.models.pipeline.CacheConfig.key">key</a></code></li>
+<li><code><a title="bitrab.models.pipeline.CacheConfig.key_files" href="#bitrab.models.pipeline.CacheConfig.key_files">key_files</a></code></li>
+<li><code><a title="bitrab.models.pipeline.CacheConfig.key_prefix" href="#bitrab.models.pipeline.CacheConfig.key_prefix">key_prefix</a></code></li>
+<li><code><a title="bitrab.models.pipeline.CacheConfig.paths" href="#bitrab.models.pipeline.CacheConfig.paths">paths</a></code></li>
+<li><code><a title="bitrab.models.pipeline.CacheConfig.policy" href="#bitrab.models.pipeline.CacheConfig.policy">policy</a></code></li>
+<li><code><a title="bitrab.models.pipeline.CacheConfig.when" href="#bitrab.models.pipeline.CacheConfig.when">when</a></code></li>
+</ul>
+</li>
+<li>
 <h4><code><a title="bitrab.models.pipeline.DefaultConfig" href="#bitrab.models.pipeline.DefaultConfig">DefaultConfig</a></code></h4>
 <ul class="">
 <li><code><a title="bitrab.models.pipeline.DefaultConfig.after_script" href="#bitrab.models.pipeline.DefaultConfig.after_script">after_script</a></code></li>
@@ -431,11 +608,16 @@ class RuleConfig:
 <li><code><a title="bitrab.models.pipeline.JobConfig.artifacts_paths" href="#bitrab.models.pipeline.JobConfig.artifacts_paths">artifacts_paths</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.artifacts_when" href="#bitrab.models.pipeline.JobConfig.artifacts_when">artifacts_when</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.before_script" href="#bitrab.models.pipeline.JobConfig.before_script">before_script</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.cache" href="#bitrab.models.pipeline.JobConfig.cache">cache</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.dependencies" href="#bitrab.models.pipeline.JobConfig.dependencies">dependencies</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.except_refs" href="#bitrab.models.pipeline.JobConfig.except_refs">except_refs</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.name" href="#bitrab.models.pipeline.JobConfig.name">name</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.needs" href="#bitrab.models.pipeline.JobConfig.needs">needs</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.needs_without_artifacts" href="#bitrab.models.pipeline.JobConfig.needs_without_artifacts">needs_without_artifacts</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.only_refs" href="#bitrab.models.pipeline.JobConfig.only_refs">only_refs</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.parallel_index" href="#bitrab.models.pipeline.JobConfig.parallel_index">parallel_index</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.parallel_total" href="#bitrab.models.pipeline.JobConfig.parallel_total">parallel_total</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.resource_group" href="#bitrab.models.pipeline.JobConfig.resource_group">resource_group</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.retry_exit_codes" href="#bitrab.models.pipeline.JobConfig.retry_exit_codes">retry_exit_codes</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.retry_max" href="#bitrab.models.pipeline.JobConfig.retry_max">retry_max</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.retry_when" href="#bitrab.models.pipeline.JobConfig.retry_when">retry_when</a></code></li>
@@ -443,6 +625,7 @@ class RuleConfig:
 <li><code><a title="bitrab.models.pipeline.JobConfig.script" href="#bitrab.models.pipeline.JobConfig.script">script</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.stage" href="#bitrab.models.pipeline.JobConfig.stage">stage</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.timeout" href="#bitrab.models.pipeline.JobConfig.timeout">timeout</a></code></li>
+<li><code><a title="bitrab.models.pipeline.JobConfig.unsupported" href="#bitrab.models.pipeline.JobConfig.unsupported">unsupported</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.variables" href="#bitrab.models.pipeline.JobConfig.variables">variables</a></code></li>
 <li><code><a title="bitrab.models.pipeline.JobConfig.when" href="#bitrab.models.pipeline.JobConfig.when">when</a></code></li>
 </ul>
@@ -454,15 +637,19 @@ class RuleConfig:
 <li><code><a title="bitrab.models.pipeline.PipelineConfig.jobs" href="#bitrab.models.pipeline.PipelineConfig.jobs">jobs</a></code></li>
 <li><code><a title="bitrab.models.pipeline.PipelineConfig.stages" href="#bitrab.models.pipeline.PipelineConfig.stages">stages</a></code></li>
 <li><code><a title="bitrab.models.pipeline.PipelineConfig.variables" href="#bitrab.models.pipeline.PipelineConfig.variables">variables</a></code></li>
+<li><code><a title="bitrab.models.pipeline.PipelineConfig.workflow_skipped" href="#bitrab.models.pipeline.PipelineConfig.workflow_skipped">workflow_skipped</a></code></li>
 </ul>
 </li>
 <li>
 <h4><code><a title="bitrab.models.pipeline.RuleConfig" href="#bitrab.models.pipeline.RuleConfig">RuleConfig</a></code></h4>
-<ul class="two-column">
+<ul class="">
 <li><code><a title="bitrab.models.pipeline.RuleConfig.allow_failure" href="#bitrab.models.pipeline.RuleConfig.allow_failure">allow_failure</a></code></li>
+<li><code><a title="bitrab.models.pipeline.RuleConfig.changes" href="#bitrab.models.pipeline.RuleConfig.changes">changes</a></code></li>
+<li><code><a title="bitrab.models.pipeline.RuleConfig.compare_to" href="#bitrab.models.pipeline.RuleConfig.compare_to">compare_to</a></code></li>
 <li><code><a title="bitrab.models.pipeline.RuleConfig.exists" href="#bitrab.models.pipeline.RuleConfig.exists">exists</a></code></li>
 <li><code><a title="bitrab.models.pipeline.RuleConfig.if_expr" href="#bitrab.models.pipeline.RuleConfig.if_expr">if_expr</a></code></li>
 <li><code><a title="bitrab.models.pipeline.RuleConfig.needs" href="#bitrab.models.pipeline.RuleConfig.needs">needs</a></code></li>
+<li><code><a title="bitrab.models.pipeline.RuleConfig.needs_without_artifacts" href="#bitrab.models.pipeline.RuleConfig.needs_without_artifacts">needs_without_artifacts</a></code></li>
 <li><code><a title="bitrab.models.pipeline.RuleConfig.variables" href="#bitrab.models.pipeline.RuleConfig.variables">variables</a></code></li>
 <li><code><a title="bitrab.models.pipeline.RuleConfig.when" href="#bitrab.models.pipeline.RuleConfig.when">when</a></code></li>
 </ul>

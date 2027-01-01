@@ -21,12 +21,12 @@ bitrab run [options]
 | Flag                                  | Description                                                     |
 |---------------------------------------|-----------------------------------------------------------------|
 | `--dry-run`                           | Show what would execute                                         |
-| `--parallel N`, `-j N`                | Maximum local concurrency                                       |
+| `--parallel N`, `-j N`                | Run up to N jobs at once; overrides `serial = true`             |
 | `--jobs JOB...`                       | Run only named jobs                                             |
 | `--stage STAGE...`                    | Run only selected stages                                        |
 | `--no-tui`                            | Disable the Textual interface                                   |
 | `--parallel-backend {thread,process}` | Override the configured parallel executor backend               |
-| `--serial`                            | Run one job at a time in the project root and disable worktrees |
+| `--serial`                            | Run one job at a time; recommended on your own machine          |
 | `--worktrees`                         | Run each parallel job in its own git worktree of `HEAD`         |
 | `--no-worktrees`                      | Share the project directory (default; overrides pyproject.toml) |
 | `--offline`                           | Resolve remote includes only from the locked vendor snapshot    |
