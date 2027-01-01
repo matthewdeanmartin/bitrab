@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tag": "v0.6.0",
+  "version": "0.6.0",
+  "base_sha": "0a2dc62742c30ef2febe4670ccfbead51829dd43",
+  "component": "default",
+  "repository": "matthewdeanmartin/bitrab",
+  "release_id": null,
+  "tag_sha": "",
+  "changelog": "CHANGELOG.md",
+  "version_files": [
+    "pyproject.toml",
+    "bitrab/__about__.py",
+    "uv.lock"
+  ]
+}
