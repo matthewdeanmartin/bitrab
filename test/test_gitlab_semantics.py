@@ -74,7 +74,7 @@ def test_command_reading_stdin_does_not_swallow_the_script(mode: str) -> None:
 
 @pytest.mark.parametrize("mode", ["capture", "stream"])
 def test_script_text_reaches_bash_unchanged(mode: str) -> None:
-    script = "cat <<'EOF'\n\"quoted\" $HOME \\back\\\nEOF\nx=1 # comment\nprintf '%s' \"$x\" | od -c | head -1\n"
+    script = "cat <<'EOF'\n\"quoted\" $HOME \\back\\\nEOF\nx=1 # comment\nprintf '%s' \"$x\" | od -c\n"
     result = run_bash(script, mode=mode)
     assert '"quoted" $HOME \\back\\' in result.stdout
     assert "\\r" not in result.stdout
