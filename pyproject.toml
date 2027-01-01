@@ -199,7 +199,7 @@ known_first_party = []
 line_length = 120
 multi_line_output = 3
 use_parentheses = true
-skip_glob = ".bitrab"
+extend_skip = [".bitrab", ".uv"]
 
 [tool.ruff]
 line-length = 320
