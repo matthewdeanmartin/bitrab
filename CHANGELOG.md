@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2027-01-01
 ### Changed
 - Jobs now share the project directory by default. Previously a stage with several jobs ran in git worktrees of HEAD while a single-job stage ran in the real folder, so adding a second job could break the first. Use `--worktrees` or `use_git_worktrees = true` to isolate parallel jobs.
 - Configurations GitLab would reject now fail instead of being skipped: jobs in an undefined stage and `rules: if` expressions that do not parse.
@@ -135,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry mechanism
 - Unit test friendly stdout
 
-[Unreleased]: https://github.com/matthewdeanmartin/bitrab/compare/v0.4.0...HEAD
+[0.6.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.4.0...v0.6.0
 [0.4.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/matthewdeanmartin/bitrab/compare/v0.1.0...v0.2.0
