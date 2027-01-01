@@ -62,7 +62,7 @@ def detect_default_branch(project_dir: Path) -> str | None:
     candidates: list[str] = []
     if symbolic:
         candidates.append(symbolic.decode("utf-8", errors="replace").strip())
-    candidates.extend(["origin/main", "origin/master", "main"])
+    candidates.extend(["origin/main", "origin/master", "main", "master"])
     for candidate in candidates:
         if candidate and _successful(project_dir, "rev-parse", "--verify", "--quiet", f"{candidate}^{{commit}}"):
             return candidate

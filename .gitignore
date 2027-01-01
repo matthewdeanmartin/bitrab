@@ -215,3 +215,6 @@ __marimo__/
 /SOURCE.md
 /.bitrab/*
 !/.bitrab/vendor.lock
+
+# Local benchmark history
+.benchmarks/

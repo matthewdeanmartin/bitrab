@@ -30,4 +30,4 @@ jobs:
         run: uv sync --all-extras
 
       - name: Shred-Compile-Run
-        run: chmod +x scripts/*.sh && ./scripts/dogfood.sh
+        run: chmod +x scripts/*.sh && ./scripts/dog_food.sh

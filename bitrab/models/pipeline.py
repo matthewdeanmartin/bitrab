@@ -116,6 +116,14 @@ class JobConfig:
     # an empty list means caching is disabled for this job.
     cache: list[CacheConfig] = field(default_factory=list)
 
+    # only/except: deprecated ref filters (None = keyword not used)
+    only_refs: list[str] | None = None
+    except_refs: list[str] | None = None
+
+    # unsupported: keywords that make this job impossible to run faithfully here.
+    # A run that would start such a job is refused.
+    unsupported: list[str] = field(default_factory=list)
+
     # resource_group: jobs sharing a name serialize across runs/processes.
     resource_group: str | None = None
 

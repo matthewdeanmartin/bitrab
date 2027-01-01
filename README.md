@@ -46,7 +46,7 @@ For this repo's own dogfooding flow:
 ```bash
 make quality-gate
 just quality-gate
-uv run bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thread --no-worktrees
+uv run bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thread
 ```
 
 ## Usage
@@ -55,18 +55,17 @@ uv run bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thr
 bitrab run --no-tui --parallel 4
 ```
 
-For real runs in a Git checkout, parallel jobs use per-job git worktrees by default when they can, so sibling jobs do not
-fight over the same files. If you want changes to land in your real working tree instead, serialize the run:
+Jobs share your project directory, so they see uncommitted changes and each other's output. If parallel jobs fight over
+the same files, give each one its own checkout of `HEAD` with `--worktrees`, or run them one at a time:
 
 ```bash
 bitrab run --no-tui --serial
 ```
 
-`--serial` forces one job at a time in the project root and disables worktrees, which is the safe choice for
-formatters, autofixers, and other intentional mutations.
+`--serial` is the safe choice for formatters, autofixers, and other intentional mutations.
 
-If repo-local `.bitrab\worktrees` interferes with your tools, set `[tool.bitrab].worktree_root` in `pyproject.toml`,
-for example `~/.bitrab/worktrees/bitrab`.
+To always use worktrees, set `use_git_worktrees = true` under `[tool.bitrab]` in `pyproject.toml`. Set `worktree_root`
+there too, for example `~/.bitrab/worktrees/bitrab`, if checkouts inside `.bitrab/` interfere with your tools.
 
 ## What Bitrab is
 

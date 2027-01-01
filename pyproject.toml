@@ -11,7 +11,6 @@ dependencies = [
     # Core enables compile, decompile, validate, best effort runner
     "ruamel.yaml>=0.19.1", # required to read yaml
     "jsonschema>=4.26.0", # required to validate
-    "importlib_resources>=7.1.0", # Used by validator to get schema document
     # networking
     "urllib3>=2.6.0",
     "certifi>=2026.4.22",
@@ -19,18 +18,10 @@ dependencies = [
     # Extensibility
     # "pluggy", # ... not yet.
     # Extras
-    # CLI
-    "argcomplete>=3.6.3", # could be optional
     # UI
     "textual>=8.2.4", # could be optional
-    "colorlog>=6.10.1", # could be optional
-    "rich>=15.0.0", # could be optional - interative/init/tui
+    "rich>=15.0.0", # could be optional - used by the TUI
     "watchdog>=3.0.0",
-    # update checker
-    "packaging>=26.2", # could be optional
-    # Config
-    "toml>=0.10.2", # backwards compat,
-    "tomlkit>=0.14.0", # right now only used by init
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -40,6 +31,7 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Topic :: Software Development :: Build Tools",
@@ -90,7 +82,6 @@ dev = [
     "packaging",
     # mpy
     "mypy",
-    "types-toml",
     # reports
 
     # build
@@ -212,7 +203,6 @@ skip_glob = ".bitrab"
 
 [tool.ruff]
 line-length = 320
-# Assume Python 3.10.
 target-version = "py311"
 
 # Enable Pyflakes `E` and `F` codes by default.
@@ -221,8 +211,15 @@ select = ["E", "F",
     "D", # docs
     "UP", # pyupgrade
     "B", # bugbear
+    "C4", "DTZ", "FLY", "FURB", "ICN", "ISC", "LOG", "PERF", "PIE", "PLE", "PLW", "PT", "RET", "RUF", "SIM", "T10",
 ]
-ignore = ["RUF100", "UP042", 
+ignore = [
+    "RUF100", "UP042",
+    "RUF001", "RUF002", "RUF003", # emoji and arrows in messages are deliberate
+    "PERF401", "SIM102", # comprehensions and merged conditions are not always clearer
+    "PT011", "PT012",
+    "SIM117", # nested with statements often read better
+    "PLW0603", # lazy imports and caches are module globals
     "D402",
     "D301", # messes with doctests
     "E722",
@@ -289,7 +286,21 @@ name = "default"
 changelog = "CHANGELOG.md"
 
 
+[tool.mypy]
+files = ["bitrab"]
+strict = true
+
+[[tool.mypy.overrides]]
+# The "fast" extra is optional, so rtoml may or may not be installed.
+module = ["rtoml.*"]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["bitrab"]
+
 [tool.coverage.report]
+fail_under = 82
 # Regexes for lines to exclude from consideration
 exclude_also = [
     # Don't complain about missing debug-only code:

@@ -67,6 +67,7 @@ def test_parallel_mutating_jobs_do_not_conflict(tmp_path: Path) -> None:
     runner.run_pipeline(
         config_path=tmp_path / ".gitlab-ci.yml",
         maximum_degree_of_parallelism=2,
+        use_worktrees=True,
     )
 
     # Both artifact copies should be present, each with the correct content.
@@ -103,6 +104,7 @@ def test_worktree_root_cleaned_up_after_run(tmp_path: Path) -> None:
     runner.run_pipeline(
         config_path=tmp_path / ".gitlab-ci.yml",
         maximum_degree_of_parallelism=2,
+        use_worktrees=True,
     )
 
     wt_root = tmp_path / ".bitrab" / "worktrees"
@@ -184,6 +186,7 @@ def test_worktree_mode_falls_back_gracefully_outside_git(tmp_path: Path) -> None
     runner = LocalGitLabRunner(base_path=tmp_path)
     runner.run_pipeline(
         config_path=tmp_path / ".gitlab-ci.yml",
+        use_worktrees=True,
     )
 
     # Falls back to plain execution: file exists in the project dir.
@@ -215,8 +218,38 @@ def test_configured_external_worktree_root_keeps_repo_clean(tmp_path: Path) -> N
     runner.run_pipeline(
         config_path=tmp_path / ".gitlab-ci.yml",
         maximum_degree_of_parallelism=2,
+        use_worktrees=True,
     )
 
     assert not (tmp_path / ".bitrab" / "worktrees").exists()
     if external_root.exists():
         assert not any(external_root.iterdir()), f"external worktree root not empty: {list(external_root.iterdir())}"
+
+
+def test_jobs_share_the_project_directory_by_default(tmp_path: Path) -> None:
+    """A file made by one job is visible to the next stage however many jobs that stage has."""
+    init_repo(tmp_path)
+    write_ci(
+        tmp_path,
+        """
+        stages: [setup, test]
+        setup: {stage: setup, script: ["echo made > generated.txt"]}
+        a: {stage: test, script: ["cat generated.txt"]}
+        b: {stage: test, script: ["cat generated.txt"]}
+        """,
+    )
+    assert LocalGitLabRunner(base_path=tmp_path).run_pipeline(maximum_degree_of_parallelism=2)
+
+
+def test_ci_project_dir_is_the_worktree(tmp_path: Path) -> None:
+    init_repo(tmp_path)
+    write_ci(
+        tmp_path,
+        """
+        a: {script: ['echo "$CI_PROJECT_DIR" > where.txt'], artifacts: {paths: [where.txt]}}
+        b: {script: ["true"]}
+        """,
+    )
+    LocalGitLabRunner(base_path=tmp_path).run_pipeline(maximum_degree_of_parallelism=2, use_worktrees=True)
+    where = (tmp_path / ".bitrab" / "artifacts" / "a" / "where.txt").read_text(encoding="utf-8")
+    assert "worktrees" in where

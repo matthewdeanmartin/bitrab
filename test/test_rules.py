@@ -1,6 +1,7 @@
 import textwrap
 
-from bitrab.config.rules import evaluate_if, evaluate_rules
+from bitrab.config.expressions import evaluate_expression
+from bitrab.config.rules import evaluate_rules
 from bitrab.models.pipeline import RuleConfig
 from bitrab.plan import LocalGitLabRunner
 
@@ -235,58 +236,58 @@ class TestRulesExists:
 class TestCompoundExpressions:
     def test_and_both_true(self):
         env = {"A": "hello", "B": "world"}
-        assert evaluate_if("$A && $B", env) is True
+        assert evaluate_expression("$A && $B", env) is True
 
     def test_and_one_false(self):
         env = {"A": "hello"}
-        assert evaluate_if("$A && $B", env) is False
+        assert evaluate_expression("$A && $B", env) is False
 
     def test_or_first_true(self):
         env = {"A": "hello"}
-        assert evaluate_if("$A || $B", env) is True
+        assert evaluate_expression("$A || $B", env) is True
 
     def test_or_second_true(self):
         env = {"B": "world"}
-        assert evaluate_if("$A || $B", env) is True
+        assert evaluate_expression("$A || $B", env) is True
 
     def test_or_both_false(self):
-        assert evaluate_if("$A || $B", {}) is False
+        assert evaluate_expression("$A || $B", {}) is False
 
     def test_and_binds_tighter_than_or(self):
         # A || B && C  =>  A || (B && C)
         # A=set, B=unset, C=unset  =>  True || False  => True
         env = {"A": "1"}
-        assert evaluate_if("$A || $B && $C", env) is True
+        assert evaluate_expression("$A || $B && $C", env) is True
 
     def test_equality_in_compound(self):
         env = {"BRANCH": "main", "SOURCE": "push"}
         expr = '$BRANCH == "main" && $SOURCE == "push"'
-        assert evaluate_if(expr, env) is True
+        assert evaluate_expression(expr, env) is True
 
     def test_equality_compound_one_fails(self):
         env = {"BRANCH": "main", "SOURCE": "web"}
         expr = '$BRANCH == "main" && $SOURCE == "push"'
-        assert evaluate_if(expr, env) is False
+        assert evaluate_expression(expr, env) is False
 
     def test_or_with_equality(self):
         env = {"BRANCH": "develop"}
         expr = '$BRANCH == "main" || $BRANCH == "develop"'
-        assert evaluate_if(expr, env) is True
+        assert evaluate_expression(expr, env) is True
 
     def test_quoted_value_containing_double_ampersand_not_split(self):
         # The literal string "a&&b" inside quotes should not be treated as operator
         env = {"VAR": "a&&b"}
-        assert evaluate_if('$VAR == "a&&b"', env) is True
+        assert evaluate_expression('$VAR == "a&&b"', env) is True
 
     def test_compound_with_regex(self):
         env = {"TAG": "v1.2.3", "BRANCH": "main"}
         expr = '$TAG =~ /^v/ && $BRANCH == "main"'
-        assert evaluate_if(expr, env) is True
+        assert evaluate_expression(expr, env) is True
 
     def test_three_way_and(self):
         env = {"A": "1", "B": "2", "C": "3"}
-        assert evaluate_if("$A && $B && $C", env) is True
+        assert evaluate_expression("$A && $B && $C", env) is True
 
     def test_three_way_and_one_missing(self):
         env = {"A": "1", "B": "2"}
-        assert evaluate_if("$A && $B && $C", env) is False
+        assert evaluate_expression("$A && $B && $C", env) is False

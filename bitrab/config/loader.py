@@ -13,6 +13,7 @@ from ruamel.yaml import YAML
 
 from bitrab.config.inputs import InputDefinition, parse_input_definitions, resolve_inputs
 from bitrab.config.interpolate import interpolate_inputs
+from bitrab.config.paths import is_remote_url, resolve_local_include
 from bitrab.exceptions import GitlabRunnerError
 from bitrab.include_cache import DEFAULT_TTL_SECONDS, discard_cached, read_cached, write_cached
 from bitrab.vendor import read_vendored
@@ -154,9 +155,7 @@ class ConfigurationLoader:
         self.last_resolved_root_inputs = resolved_inputs
         config = interpolate_inputs(config_doc.body, resolved_inputs, config_doc.source)
         config = self._process_includes(config, config_path.parent)
-        config = self._resolve_references(config)
-
-        return config
+        return self._resolve_references(config)
 
     def _fetch_remote_yaml(self, url: str) -> ConfigDocument:
         """Fetch and parse a remote YAML file over HTTP/HTTPS.
@@ -361,9 +360,12 @@ class ConfigurationLoader:
             include_path: Path | None = None
 
             if isinstance(include, str):
-                include_path = (base_dir / include).resolve()
+                if is_remote_url(include):
+                    remote_url = include
+                else:
+                    include_path = resolve_local_include(self.base_path, base_dir, include)
             elif isinstance(include, dict) and "local" in include:
-                include_path = (base_dir / include["local"]).resolve()
+                include_path = resolve_local_include(self.base_path, base_dir, include["local"])
             elif isinstance(include, dict) and ("remote" in include or "url" in include):
                 remote_url = include.get("remote") or include.get("url")
             elif isinstance(include, dict) and "component" in include:
@@ -407,8 +409,7 @@ class ConfigurationLoader:
             merged_config = self._merge_configs(merged_config, included_config)
 
         # The current config overrides any previously merged includes
-        merged_config = self._merge_configs(merged_config, config)
-        return merged_config
+        return self._merge_configs(merged_config, config)
 
     def collect_include_paths(self, config_path: Path | None = None) -> set[Path]:
         """Return the set of all local files transitively included by *config_path*.
@@ -442,10 +443,10 @@ class ConfigurationLoader:
 
         for include in includes:
             candidate: Path | None = None
-            if isinstance(include, str):
-                candidate = (file_path.parent / include).resolve()
+            if isinstance(include, str) and not is_remote_url(include):
+                candidate = resolve_local_include(self.base_path, file_path.parent, include)
             elif isinstance(include, dict) and "local" in include:
-                candidate = (file_path.parent / include["local"]).resolve()
+                candidate = resolve_local_include(self.base_path, file_path.parent, include["local"])
 
             if candidate is not None and candidate not in seen and candidate.exists():
                 seen.add(candidate)

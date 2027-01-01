@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import logging
-import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
 import ruamel.yaml
+from ruamel.yaml.error import YAMLError
 
 from bitrab.json_backend import dumps as json_dumps
 from bitrab.json_backend import loads as json_loads
@@ -24,14 +25,11 @@ logger = logging.getLogger(__name__)
 SCHEMA_CACHE: dict[Path, dict[str, Any]] = {}
 VALIDATOR_CACHE: dict[Path, jsonschema.Draft7Validator] = {}
 
-# Import compatibility for Python 3.8+
-if sys.version_info >= (3, 9):  # noqa: UP036
-    from importlib.resources import files
-else:
-    try:
-        from importlib_resources import files
-    except ImportError:
-        files = None
+
+def load_schema_text(text: str) -> dict[str, Any]:
+    """Parse JSON schema text."""
+    schema: dict[str, Any] = json_loads(text)
+    return schema
 
 
 class GitLabCIValidator:
@@ -64,7 +62,7 @@ class GitLabCIValidator:
         try:
             with urllib.request.urlopen(self.schema_url, timeout=5) as response:  # nosec
                 schema_data = response.read().decode("utf-8")
-                return json_loads(schema_data)
+                return load_schema_text(schema_data)
         except (urllib.error.URLError, urllib.error.HTTPError, ValueError, OSError) as e:
             logger.warning(f"Failed to fetch schema from URL: {e}")
             return None
@@ -86,7 +84,7 @@ class GitLabCIValidator:
                     return None
 
                 with open(self.cache_file, encoding="utf-8") as f:
-                    return json_loads(f.read())
+                    return load_schema_text(f.read())
         except (OSError, ValueError) as e:
             logger.debug(f"Failed to load schema from cache: {e}")
         return None
@@ -113,16 +111,13 @@ class GitLabCIValidator:
             Schema dictionary if successful, None otherwise.
         """
         try:
-            # Modern importlib.resources approach (Python 3.9+) or backport.
             # The schema lives in the `bitrab.schemas` package, not `bitrab.config`.
-            if files is not None:
-                try:
-                    schema_file = files("bitrab.schemas") / self.fallback_schema_path
-                    if schema_file.is_file():
-                        schema_data = schema_file.read_text(encoding="utf-8")
-                        return json_loads(schema_data)
-                except (FileNotFoundError, AttributeError, TypeError, ModuleNotFoundError):
-                    pass
+            try:
+                schema_file = files("bitrab.schemas") / self.fallback_schema_path
+                if schema_file.is_file():
+                    return load_schema_text(schema_file.read_text(encoding="utf-8"))
+            except (FileNotFoundError, AttributeError, TypeError, ModuleNotFoundError):
+                pass
 
             # Direct path fallback: walk up from bitrab/config/ to bitrab/, then into schemas/.
             try:
@@ -130,7 +125,7 @@ class GitLabCIValidator:
                 fallback_file = schemas_dir / self.fallback_schema_path
                 if fallback_file.exists():
                     with open(fallback_file, encoding="utf-8") as f:
-                        return json_loads(f.read())
+                        return load_schema_text(f.read())
             except (OSError, FileNotFoundError):
                 pass
 
@@ -190,7 +185,8 @@ class GitLabCIValidator:
         Raises:
             ruamel.yaml.YAMLError: If YAML parsing fails.
         """
-        return self.yaml.load(yaml_content)
+        document: dict[str, Any] = self.yaml.load(yaml_content)
+        return document
 
     def validate_ci_config(self, yaml_content: str) -> tuple[bool, list[str]]:
         """
@@ -228,10 +224,10 @@ class GitLabCIValidator:
             is_valid = len(errors) == 0
             return is_valid, errors
 
-        except ruamel.yaml.YAMLError as e:
-            return False, [f"YAML parsing error: {str(e)}"]
+        except YAMLError as e:
+            return False, [f"YAML parsing error: {e!s}"]
         except Exception as e:
-            return False, [f"Validation error: {str(e)}"]
+            return False, [f"Validation error: {e!s}"]
 
 
 @dataclass

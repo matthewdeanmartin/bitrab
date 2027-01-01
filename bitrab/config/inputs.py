@@ -27,15 +27,14 @@ def parse_input_definitions(spec: dict[str, Any], source: str) -> dict[str, Inpu
         raise GitlabRunnerError(f"{source}: spec:inputs must be a mapping")
 
     definitions: dict[str, InputDefinition] = {}
-    for name, raw_definition in inputs_raw.items():
+    for name, raw_value in inputs_raw.items():
         input_name = str(name)
-        if raw_definition is None:
-            raw_definition = {}
+        raw_definition = {} if raw_value is None else raw_value
         if not isinstance(raw_definition, dict):
             raw_definition = {"default": raw_definition}
 
         input_type = str(raw_definition.get("type", "string"))
-        if input_type not in {"string"}:
+        if input_type != "string":
             raise GitlabRunnerError(
                 f"{source}: input {input_name!r} uses unsupported type {input_type!r}; only string inputs are supported"
             )

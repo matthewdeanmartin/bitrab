@@ -53,7 +53,7 @@ def validate_single_file(file_path: Path) -> ValidationResult:
         is_valid, errors = validate_gitlab_ci_yaml(yaml_content)
         return ValidationResult(file_path=file_path, is_valid=is_valid, errors=errors)
     except Exception as e:
-        return ValidationResult(file_path=file_path, is_valid=False, errors=[f"Failed to read file: {str(e)}"])
+        return ValidationResult(file_path=file_path, is_valid=False, errors=[f"Failed to read file: {e!s}"])
 
 
 def write_results_to_output(results: list[ValidationResult], output_path: Path) -> None:
@@ -159,7 +159,7 @@ def run_validate_all(
             validator.get_schema()
 
             # Parallel processing for larger number of files
-            max_workers = parallelism if parallelism else os.cpu_count()
+            max_workers = parallelism or os.cpu_count()
             print(f"{Colors.OKBLUE}Using parallel processing with {max_workers} workers{Colors.ENDC}")
 
             results = []
@@ -183,7 +183,7 @@ def run_validate_all(
                         print(f"{Colors.FAIL}✗ {yaml_file} - Exception: {e}{Colors.ENDC}")
                         results.append(
                             ValidationResult(
-                                file_path=yaml_file, is_valid=False, errors=[f"Processing exception: {str(e)}"]
+                                file_path=yaml_file, is_valid=False, errors=[f"Processing exception: {e!s}"]
                             )
                         )
 

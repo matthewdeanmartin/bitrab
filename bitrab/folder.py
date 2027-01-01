@@ -171,9 +171,9 @@ class RunRecord:
     @property
     def started_at_iso(self) -> str:
         """ISO-8601 representation of *started_at*."""
-        import datetime
+        import datetime as dt
 
-        return datetime.datetime.fromtimestamp(self.started_at).strftime("%Y-%m-%d %H:%M:%S")
+        return dt.datetime.fromtimestamp(self.started_at, tz=dt.UTC).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 @dataclass

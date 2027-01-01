@@ -100,9 +100,9 @@ The pool backend is chosen in `StagePipelineRunner._make_pool()` and `DagPipelin
 - `ProcessPoolExecutor` by default
 - `ThreadPoolExecutor` when configured with `parallel_backend = "thread"`
 
-For real runs in a Git checkout, parallel jobs also use per-job git worktrees by default when available. Config comes
+Parallel jobs share the project directory unless per-job git worktrees are enabled. Config comes
 from `pyproject.toml` via `mutation.load_parallel_config()` / `mutation.load_worktree_config()` and can be overridden
-with `--parallel-backend`, `--serial`, or `--no-worktrees`.
+with `--parallel-backend`, `--serial`, `--worktrees`, or `--no-worktrees`.
 
 ## Failure handling
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess  # nosec
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +17,20 @@ from bitrab.execution.variables import VariableManager
 from bitrab.models.pipeline import JobConfig
 from bitrab.utils import sanitize_job_name
 from bitrab.utils.filelock import FileLock, FileLockTimeout
+
+# Set when the user presses Ctrl-C.  Worker threads never receive KeyboardInterrupt;
+# they only see their shell die, which must not be mistaken for a retryable failure.
+interrupt_requested = threading.Event()
+
+# How a shell killed by Ctrl-C reports itself: POSIX signal, shell convention, Windows.
+INTERRUPT_EXIT_CODES = frozenset({-int(signal.SIGINT), 128 + int(signal.SIGINT), 0xC000013A})
+
+
+def was_interrupted(exc: BaseException | None) -> bool:
+    """Return True if a failed attempt was caused by Ctrl-C."""
+    if interrupt_requested.is_set():
+        return True
+    return isinstance(exc, subprocess.CalledProcessError) and exc.returncode in INTERRUPT_EXIT_CODES
 
 
 @dataclass(frozen=True)
@@ -96,9 +112,7 @@ class JobExecutor:
             return True  # default to retry on any failure if max>0 was requested
         if "always" in normalized:
             return True
-        if "script_failure" in normalized and isinstance(exc, subprocess.CalledProcessError):
-            return True
-        return False
+        return bool("script_failure" in normalized and isinstance(exc, subprocess.CalledProcessError))
 
     @staticmethod
     def should_retry_exit_codes(exit_codes: list[int], exc: BaseException) -> bool:
@@ -113,7 +127,7 @@ class JobExecutor:
         if strategy == "constant":
             return float(base)
         # exponential (default)
-        return float(base) * (2 ** (attempt_index - 1))
+        return base * 2.0 ** (attempt_index - 1)
 
     def build_context(
         self,
@@ -140,16 +154,11 @@ class JobExecutor:
                 jobs — simulating GitLab's pipeline variable passing via
                 ``artifacts: reports: dotenv:``.
         """
-        env = self.variable_manager.prepare_environment(job)
-        if extra_env:
-            # extra_env sits between CI built-ins and job-level variables.
-            # We merge it after prepare_environment so that job.variables
-            # (already applied inside prepare_environment) take precedence.
-            # Re-apply job.variables on top to ensure correct priority.
-            env.update(extra_env)
-            env.update(job.variables)
-            env["CI_JOB_STAGE"] = job.stage
-            env["CI_JOB_NAME"] = job.name
+        env = self.variable_manager.prepare_environment(
+            job,
+            extra_env=extra_env,
+            project_dir=self.project_dir if self.in_worktree else None,
+        )
         if job_dir is not None:
             env["CI_JOB_DIR"] = str(job_dir)
 
@@ -257,16 +266,18 @@ class JobExecutor:
             if max_attempts > 1:
                 job_print(f"  🔁 Attempt {attempt}/{max_attempts}")
 
+            interrupted = False
             try:
-                if job.before_script:
-                    job_print("  📋 Running before_script...")
+                # One shell for both, so exports, cd and activated virtualenvs carry over.
+                if job.before_script or job.script:
                     self.execute_scripts(
-                        job.before_script, env, execution_dir, output_writer=output_writer, deadline=deadline
+                        job.script,
+                        env,
+                        execution_dir,
+                        output_writer=output_writer,
+                        deadline=deadline,
+                        before_script=job.before_script,
                     )
-
-                if job.script:
-                    job_print("  🚀 Running script...")
-                    self.execute_scripts(job.script, env, execution_dir, output_writer=output_writer, deadline=deadline)
 
                 job_print(f"✅ Job {job.name} completed successfully")
                 if use_cache:
@@ -282,11 +293,14 @@ class JobExecutor:
             except subprocess.CalledProcessError as e:
                 last_exc = e
                 job_print(f"  ❗ Job step failed with exit code {e.returncode}")
-            except BaseException as e:
+            except KeyboardInterrupt:
+                interrupted = True
+                raise
+            except Exception as e:
                 last_exc = e
                 job_print(f"  ❗ Job step raised an exception: {e!r}")
             finally:
-                if job.after_script:
+                if job.after_script and not interrupted:
                     job_print("  📋 Running after_script...")
                     try:
                         self.execute_scripts(
@@ -298,6 +312,10 @@ class JobExecutor:
 
             # failed attempt
             if attempt >= max_attempts:
+                break
+
+            if was_interrupted(last_exc):
+                job_print("  🛑 Interrupted; will not retry.")
                 break
 
             # honor exit_codes restriction first; then when
@@ -331,12 +349,14 @@ class JobExecutor:
         cwd: Path | None = None,
         output_writer: TextWriter | None = None,
         deadline: float | None = None,
+        before_script: list[str] | None = None,
     ) -> None:
         """
-        Execute a list of script commands.
+        Execute a list of script commands in one shell.
 
         Args:
             scripts: The list of scripts to execute.
+            before_script: Commands to run first, in the same shell.
             env: The environment variables for the scripts.
             cwd: Optional working directory.
             output_writer: Optional file-like object to direct all output into.
@@ -349,18 +369,19 @@ class JobExecutor:
         """
         job_print = (lambda msg: safe_print(msg, file=output_writer)) if output_writer else safe_print
 
-        lines = []
-        for script in scripts:
-            if not isinstance(script, str):
-                raise BitrabError(f"{script} is not a string")
-            if not script.strip():
-                continue
-
-            lines.append(script)
+        lines: list[str] = []
+        sections = [("  📋 Running before_script...", before_script), ("  🚀 Running script...", scripts)]
+        for header, commands in sections:
+            if before_script is not None and commands:
+                job_print(header)
+            for command in commands or []:
+                if not isinstance(command, str):
+                    raise BitrabError(f"{command} is not a string")
+                if command.strip():
+                    lines.append(command)
+                    job_print(f"    $ {command}")
 
         full_script = "\n".join(lines)
-        for line in lines:
-            job_print(f"    $ {line}")
 
         target_cwd = cwd or self.project_dir
 

@@ -212,11 +212,15 @@ class TestVariableManager:
         assert env["CI_PROJECT_NAMESPACE"] == "octo-org"
         assert env["CI_PROJECT_PATH"] == "octo-org/sample-repo"
         assert env["CI_PROJECT_URL"] == "https://github.com/octo-org/sample-repo"
-        assert len(commands) == 4
-        assert commands[0][1:3] == ("log", "-1")
-        assert commands[1][1:] == ("branch", "--show-current")
-        assert commands[2][1:4] == ("describe", "--tags", "--exact-match")
-        assert commands[3][1:4] == ("remote", "get-url", "origin")
+        assert len(commands) == 5
+        for expected in (
+            ("for-each-ref",),
+            ("log", "-1"),
+            ("branch", "--show-current"),
+            ("describe", "--tags", "--exact-match"),
+            ("remote", "get-url", "origin"),
+        ):
+            assert any(command[1 : 1 + len(expected)] == expected for command in commands), expected
 
 
 # ===========================================================================

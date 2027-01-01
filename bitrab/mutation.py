@@ -94,17 +94,18 @@ class WorktreeConfig:
     """Configuration for per-job git-worktree isolation.
 
     Attributes:
-        enabled: If True (default) and the project is a git repo, each
-            parallel job runs inside its own detached-HEAD worktree under
-            ``.bitrab/worktrees/<job>/`` by default. Serial execution never
-            creates worktrees — there is no parallel conflict to avoid.
-            Outside of a git repo the feature is a silent no-op.
+        enabled: If True and the project is a git repo, each parallel job
+            runs inside its own detached-HEAD worktree under
+            ``.bitrab/worktrees/<job>/``. Off by default: jobs share the
+            project directory, so a job sees the same files however many
+            siblings its stage has. Serial execution never creates
+            worktrees, and outside of a git repo this is a silent no-op.
         root: Optional override for the directory that holds per-job
             worktrees. ``~`` and environment variables are expanded, and
             relative paths are resolved from the project root.
     """
 
-    enabled: bool = True
+    enabled: bool = False
     root: Path | None = None
 
 
@@ -145,7 +146,8 @@ def load_bitrab_section(project_dir: Path) -> dict[str, Any] | None:
     if not pyproject.exists():
         return None
     data = load_toml(pyproject)
-    return data.get("tool", {}).get("bitrab", {})
+    section: dict[str, Any] = data.get("tool", {}).get("bitrab", {})
+    return section
 
 
 def load_parallel_config(project_dir: Path) -> ParallelBackendConfig:
@@ -164,15 +166,14 @@ def load_parallel_config(project_dir: Path) -> ParallelBackendConfig:
 def load_worktree_config(project_dir: Path) -> WorktreeConfig:
     """Read ``[tool.bitrab]`` from ``pyproject.toml`` and return worktree config.
 
-    The default is *enabled* — the whole point of bitrab's parallel story is
-    speed, and worktrees are what keep parallel jobs from fighting.  Users can
-    opt out via ``use_git_worktrees = false`` and may relocate scratch
-    worktrees with ``worktree_root = "..."``.
+    The default is *disabled*: jobs share the project directory.  Users whose
+    parallel jobs fight over files can opt in via ``use_git_worktrees = true``
+    and may relocate scratch worktrees with ``worktree_root = "..."``.
     """
     bitrab_section = load_bitrab_section(project_dir)
     if bitrab_section is None:
         return WorktreeConfig()
-    enabled = bool(bitrab_section.get("use_git_worktrees", True))
+    enabled = bool(bitrab_section.get("use_git_worktrees", False))
     root_value = bitrab_section.get("worktree_root")
     root: Path | None = None
     if root_value is not None:
@@ -207,14 +208,14 @@ def load_mutation_config(project_dir: Path) -> MutationConfig:
 
 def snapshot(project_dir: Path) -> dict[str, float]:
     """Walk *project_dir* and return a dict of ``{rel_path: mtime}``."""
-    snapshot: dict[str, float] = {}
+    modified: dict[str, float] = {}
     root = str(project_dir)
     for dirpath, _dirs, files in os.walk(project_dir):
         for fname in files:
             full_str = os.path.join(dirpath, fname)
             with contextlib.suppress(OSError):
-                snapshot[os.path.relpath(full_str, root)] = os.stat(full_str).st_mtime
-    return snapshot
+                modified[os.path.relpath(full_str, root)] = os.stat(full_str).st_mtime
+    return modified
 
 
 def is_whitelisted(rel_path: str, patterns: list[str]) -> bool:

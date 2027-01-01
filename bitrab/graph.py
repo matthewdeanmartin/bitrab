@@ -55,8 +55,7 @@ def render_text(pipeline: PipelineConfig) -> str:
         jobs = jobs_by_stage.get(stage, [])
 
         # Stage header
-        prefix = "  " if i == 0 else "  "
-        lines.append(f"{prefix}Stage: {stage}")
+        lines.append(f"  Stage: {stage}")
         lines.append(f"  {'─' * (len(stage) + 7)}")
 
         if not jobs:
@@ -83,8 +82,8 @@ def render_text(pipeline: PipelineConfig) -> str:
 def job_attrs(job: JobConfig) -> list[str]:
     """Return a list of notable attribute labels for a job."""
     attrs: list[str] = []
-    if getattr(job, "when", None) and job.when not in ("on_success", None):  # type: ignore[union-attr]
-        attrs.append(f"when:{job.when}")  # type: ignore[union-attr]
+    if getattr(job, "when", None) and job.when not in ("on_success", None):
+        attrs.append(f"when:{job.when}")
     if getattr(job, "allow_failure", False):
         attrs.append("allow_failure")
     return attrs

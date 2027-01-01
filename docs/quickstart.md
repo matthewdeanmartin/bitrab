@@ -43,11 +43,11 @@ That is the safest starting point: plain output and one job at a time in the rea
 bitrab run --no-tui --parallel 4
 ```
 
-Jobs in the same stage can run concurrently, and DAG pipelines can also release work as dependencies complete. For real
-runs in a Git checkout, bitrab uses per-job git worktrees by default when it can, so parallel jobs do not stomp on the
-same files.[^stage]
+Jobs in the same stage can run concurrently, and DAG pipelines can also release work as dependencies complete. Jobs
+share your project directory. If parallel jobs write the same files, add `--worktrees` to give each one its own checkout
+of `HEAD`.[^stage]
 
-If a job is supposed to mutate your real checkout, keep it serialized instead:
+If the jobs must not overlap at all, run them one at a time:
 
 ```bash
 bitrab run --no-tui --serial

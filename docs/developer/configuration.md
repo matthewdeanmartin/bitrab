@@ -106,14 +106,9 @@ The merge policy is recursive dict merge in `_merge_configs()`, with the current
 
 ## Rule expressions
 
-`config.rules._evaluate_if()` supports a practical subset:
-
-- `$VAR`
-- `$VAR == "value"`
-- `$VAR != "value"`
-- `$VAR =~ /regex/`
-- `$VAR !~ /regex/`
-- top-level `&&` and `||`
+`config.expressions.evaluate_expression()` is a small recursive-descent parser for GitLab's expression grammar; the
+module docstring lists it. Expressions that do not parse raise, because treating them as "no match" would silently drop
+the job. `config.refs` evaluates the older `only:` / `except:` ref filters.
 
 `rules: exists` is implemented with filesystem glob checks. `rules: changes` uses the shared git-aware change resolver;
 see the user-facing differences page for its baseline ladder.

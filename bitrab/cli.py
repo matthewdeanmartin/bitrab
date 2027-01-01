@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from bitrab.__about__ import __version__
+from bitrab.config.paths import project_root_for
 from bitrab.console import configure_stdio, safe_print
 from bitrab.exceptions import BitrabError, GitlabRunnerError
 
@@ -199,6 +201,28 @@ def input_prompt_enabled(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "prompt_inputs", False) and sys.stdin.isatty())
 
 
+def worktree_choice(args: argparse.Namespace) -> bool | None:
+    """Return the command line's worktree setting, or None to use pyproject.toml."""
+    if getattr(args, "worktrees", False):
+        return True
+    return False if getattr(args, "no_worktrees", False) else None
+
+
+def add_worktree_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the worktree isolation switches to a subcommand parser."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--worktrees",
+        action="store_true",
+        help="Run each parallel job in its own git worktree of HEAD. Uncommitted changes are not visible there.",
+    )
+    group.add_argument(
+        "--no-worktrees",
+        action="store_true",
+        help="Share the project directory between parallel jobs (default; overrides pyproject.toml).",
+    )
+
+
 def add_input_arguments(parser: argparse.ArgumentParser) -> None:
     """Add root pipeline input options to a subcommand parser."""
     parser.add_argument(
@@ -221,11 +245,11 @@ def load_and_process_config(
     prompt_missing_inputs: bool = False,
     offline: bool = False,
     no_include_cache: bool = False,
-) -> tuple[dict, Any]:
+) -> tuple[dict[str, Any], Any]:
     """Load and process configuration, returning raw config and pipeline config."""
     try:
         loader = _get_configuration_loader()(
-            base_path=config_path.parent,
+            base_path=project_root_for(config_path),
             offline=offline,
             no_include_cache=no_include_cache,
         )
@@ -238,7 +262,7 @@ def load_and_process_config(
         )
         from bitrab.plan import apply_workflow_rules
 
-        raw_config, workflow_skipped = apply_workflow_rules(raw_config, config_path.parent)
+        raw_config, workflow_skipped = apply_workflow_rules(raw_config, project_root_for(config_path))
         pipeline_config = processor.process_config(raw_config)
         pipeline_config.workflow_skipped = workflow_skipped
 
@@ -262,10 +286,10 @@ def cmd_run(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     try:
-        runner = _get_local_gitlab_runner()(base_path=config_path.parent)
+        runner = _get_local_gitlab_runner()(base_path=project_root_for(config_path))
 
-        job_filter: list[str] | None = args.jobs if args.jobs else None
-        stage_filter: list[str] | None = args.stage if args.stage else None
+        job_filter: list[str] | None = args.jobs or None
+        stage_filter: list[str] | None = args.stage or None
 
         use_tui = should_use_tui(args)
         ci_mode = is_ci_mode() and not use_tui
@@ -274,16 +298,19 @@ def cmd_run(args: argparse.Namespace) -> None:
             safe_print("🔎 Dry-run mode enabled — jobs will only report what would run and will succeed.")
 
         # --serial forces one-job-at-a-time + no worktrees (for autofixers).
-        # --no-worktrees disables worktrees without forcing serial execution.
+        # --worktrees / --no-worktrees override pyproject.toml without forcing serial execution.
         serial = getattr(args, "serial", False) or None
-        no_worktrees = getattr(args, "no_worktrees", False)
-        use_worktrees = False if no_worktrees else None
+        use_worktrees = worktree_choice(args)
 
         yes = getattr(args, "yes", False)
-        if not ci_mode and not serial and not no_worktrees and not yes:
+        if not ci_mode and not serial and not yes:
             from bitrab.git_worktree import is_repo_dirty
+            from bitrab.mutation import load_worktree_config
 
-            if is_repo_dirty(config_path.parent):
+            worktrees_active = use_worktrees
+            if worktrees_active is None:
+                worktrees_active = load_worktree_config(project_root_for(config_path)).enabled
+            if worktrees_active and is_repo_dirty(project_root_for(config_path)):
                 safe_print(
                     "⚠️  Your working tree has uncommitted changes.  Worktrees check out HEAD,\n   so those changes will NOT be visible to jobs running in parallel.\n",
                     file=sys.stderr,
@@ -378,14 +405,8 @@ def cmd_list(args: argparse.Namespace) -> None:
                 for entry in matrix_entries:
                     if not isinstance(entry, dict):
                         continue
-                    counts = []
-                    for val in entry.values():
-                        counts.append(len(val) if isinstance(val, list) else 1)
-                    if counts:
-                        combo_count = 1
-                        for c in counts:
-                            combo_count *= c
-                        total += combo_count
+                    if entry:
+                        total += math.prod(len(val) if isinstance(val, list) else 1 for val in entry.values())
             parallel_info[job_name] = f"matrix: {total} combinations"
 
     # Group expanded jobs back to their logical originals for display
@@ -504,22 +525,18 @@ def cmd_validate(args: argparse.Namespace) -> None:
 
         # 4. Structural/Semantic Validation
         errors = []
-        warnings = []
+        warnings: list[str] = []
 
         # Check for empty pipeline
         if not pipeline_config.jobs:
             errors.append("No jobs defined in pipeline")
 
-        # Check job stages exist
-        defined_stages = set(pipeline_config.stages)
-        for job in pipeline_config.jobs:
-            if job.stage not in defined_stages:
-                warnings.append(f"Job '{job.name}' uses undefined stage '{job.stage}'")
-
-        # Check for jobs without scripts
-        for job in pipeline_config.jobs:
-            if not job.script and not job.before_script and not job.after_script:
-                warnings.append(f"Job '{job.name}' has no scripts to execute")
+        # Check for jobs without scripts.  Undefined stages were already rejected by the processor.
+        warnings.extend(
+            f"Job '{job.name}' has no scripts to execute"
+            for job in pipeline_config.jobs
+            if not job.script and not job.before_script and not job.after_script
+        )
 
         # Report results
         if errors:
@@ -569,15 +586,6 @@ def cmd_validate(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def cmd_lint(_args: argparse.Namespace) -> None:
-    """Lint the pipeline configuration using GitLab's API."""
-    safe_print("🔍 GitLab CI Lint")
-    safe_print("⚠️  Server-side linting not yet implemented")
-    safe_print("   This would validate your .gitlab-ci.yml against GitLab's official linter")
-    safe_print("   For now, use 'bitrab validate' for basic local validation")
-    sys.exit(1)
-
-
 def cmd_vendor(args: argparse.Namespace) -> None:
     """Snapshot or verify every remote include in the pipeline."""
     from bitrab.vendor import check_vendor, load_lock, vendor
@@ -597,7 +605,7 @@ def cmd_vendor(args: argparse.Namespace) -> None:
         safe_print("✅ Vendor snapshot matches vendor.lock and covers every remote include")
         return
 
-    previous = load_lock(config_path.parent)
+    previous = load_lock(project_root_for(config_path))
     result = vendor(config_path)
     current = {entry.url: entry for entry in result.entries}
     for url in result.added:
@@ -642,11 +650,11 @@ def cmd_watch(args: argparse.Namespace) -> None:
         "dry_run": args.dry_run,
         "use_tui": False,  # TUI and watch mode are incompatible
         "ci_mode": False,
-        "job_filter": args.jobs if args.jobs else None,
-        "stage_filter": args.stage if args.stage else None,
+        "job_filter": args.jobs or None,
+        "stage_filter": args.stage or None,
         "parallel_backend": getattr(args, "parallel_backend", None),
         "serial": True if getattr(args, "serial", False) else None,
-        "use_worktrees": False if getattr(args, "no_worktrees", False) else None,
+        "use_worktrees": worktree_choice(args),
         "input_values": parse_input_args(getattr(args, "inputs", None)),
         "prompt_missing_inputs": input_prompt_enabled(args),
         "no_include_cache": getattr(args, "no_include_cache", False),
@@ -714,7 +722,7 @@ def cmd_clean(args: argparse.Namespace) -> None:
         scan_folder,
     )
 
-    project_dir = Path(args.config).parent if getattr(args, "config", None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, "config", None)))
     dry_run = getattr(args, "dry_run", False)
     what = getattr(args, "what", "all")
 
@@ -765,7 +773,7 @@ def cmd_logs(args: argparse.Namespace) -> None:
     """List, show, or prune persisted pipeline run logs."""
     from bitrab.folder import list_runs, prune_runs
 
-    project_dir = Path(args.config).parent if getattr(args, "config", None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, "config", None)))
     subcommand = getattr(args, "logs_cmd", "list")
 
     if subcommand == "list":
@@ -828,7 +836,7 @@ def cmd_folder(args: argparse.Namespace) -> None:
     """Show .bitrab/ folder status or clean it."""
     from bitrab.folder import scan_folder
 
-    project_dir = Path(args.config).parent if getattr(args, "config", None) else Path.cwd()
+    project_dir = project_root_for(resolve_config_path(getattr(args, "config", None)))
     subcommand = getattr(args, "folder_cmd", "status")
 
     if subcommand == "status":
@@ -927,11 +935,7 @@ Version: {__version__}
         action="store_true",
         help="Run jobs one at a time in the project root (disables worktrees). Use for formatters/autofixers that need to mutate the real tree.",
     )
-    run_parser.add_argument(
-        "--no-worktrees",
-        action="store_true",
-        help="Disable per-job git worktree isolation. Parallel jobs will share the project root and may conflict on filesystem writes.",
-    )
+    add_worktree_arguments(run_parser)
     run_parser.add_argument(
         "--exit-on-completion",
         action="store_true",
@@ -1004,11 +1008,7 @@ Version: {__version__}
         action="store_true",
         help="Run jobs one at a time in the project root (disables worktrees).",
     )
-    watch_parser.add_argument(
-        "--no-worktrees",
-        action="store_true",
-        help="Disable per-job git worktree isolation.",
-    )
+    add_worktree_arguments(watch_parser)
     watch_parser.add_argument(
         "--no-include-cache",
         action="store_true",
@@ -1068,14 +1068,6 @@ Version: {__version__}
         help="Remove only the bitrab-managed hook block.",
     )
     hook_parser.set_defaults(func=cmd_install_hook)
-
-    # Lint command
-    lint_parser = subparsers.add_parser(
-        "lint",
-        help="Lint configuration using GitLab API",
-        description="Validate configuration against GitLab's official linter (not implemented)",
-    )
-    lint_parser.set_defaults(func=cmd_lint)
 
     # Graph command
     graph_parser = subparsers.add_parser(

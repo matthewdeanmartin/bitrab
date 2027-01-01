@@ -116,3 +116,4 @@ JSONDecodeError
 capsys
 pytest
 returncode
+cach

@@ -27,7 +27,8 @@ bitrab run [options]
 | `--no-tui`                            | Disable the Textual interface                                   |
 | `--parallel-backend {thread,process}` | Override the configured parallel executor backend               |
 | `--serial`                            | Run one job at a time in the project root and disable worktrees |
-| `--no-worktrees`                      | Disable per-job git worktree isolation for parallel runs        |
+| `--worktrees`                         | Run each parallel job in its own git worktree of `HEAD`         |
+| `--no-worktrees`                      | Share the project directory (default; overrides pyproject.toml) |
 | `--offline`                           | Resolve remote includes only from the locked vendor snapshot    |
 | `--changed`                           | Run affected jobs, unknown-input jobs, and `needs:` dependents   |
 | `--changes-base REF`                  | Override the local git comparison baseline                      |
@@ -137,11 +138,6 @@ Inspect or clean the `.bitrab/` folder with a size breakdown.
 bitrab folder
 bitrab folder clean --dry-run
 ```
-
-## `bitrab lint`
-
-Reserved for GitLab server-side linting. The command exists, but today it only reports that server-side linting is not
-implemented yet.[^cli]
 
 [^cli]: Source: [bitrab/cli.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/cli.py)
 [^watch]: Source: [bitrab/watch.py](https://github.com/matthewdeanmartin/bitrab/blob/main/bitrab/watch.py)

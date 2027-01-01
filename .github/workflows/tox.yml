@@ -1,32 +1,42 @@
-name: tox
+name: Compatibility
+# The bitrab workflow covers Ubuntu on 3.14.  This adds the oldest and newest
+# supported Pythons and Windows, which has its own bash, paths and encodings.
 
 on:
+  push:
+    branches: [main]
+    paths: ['bitrab/**', 'test/**', 'pyproject.toml', 'uv.lock', '.github/workflows/tox.yml']
   workflow_dispatch:
 
 permissions:
-  contents: read # to fetch code (actions/checkout)
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  tox:
+  test:
     name: ${{ matrix.os }} / ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.12", "3.13", "3.14"]
+        include:
+          - {os: ubuntu-latest, python-version: "3.11"}
+          - {os: ubuntu-latest, python-version: "3.15"}
+          - {os: windows-latest, python-version: "3.11"}
+          - {os: windows-latest, python-version: "3.15"}
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
-    - uses: extractions/setup-just@v4.0.0
-      with:
-        just-version: "1.58.0"
-    - uses: actions/checkout@v7.0.1
-      with:
-        persist-credentials: false
-    - name: Using Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v7.1.0
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        python -m pip install tox
-    - run: tox -e py
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install uv
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest test -q -n 4 --dist=loadfile -p no:benchmark --timeout=60

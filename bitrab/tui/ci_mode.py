@@ -37,6 +37,4 @@ def should_use_tui(args: argparse.Namespace) -> bool:
         return False
     if is_ci_mode():
         return False
-    if not is_tty():
-        return False
-    return True
+    return is_tty()

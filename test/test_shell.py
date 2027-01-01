@@ -171,6 +171,9 @@ def test_streaming_not_delayed():
             return None
 
     class FakeStdin:
+        def reconfigure(self, **_kwargs):
+            return None
+
         def write(self, _data):
             return None
 

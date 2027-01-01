@@ -43,6 +43,7 @@ import shutil
 import subprocess  # nosec
 import sys
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import IO, Any, Protocol, runtime_checkable
@@ -113,12 +114,12 @@ class Buffer:
         self.buf: list[str] = []
         self.target = target
 
-    def write(self, s: str) -> None:  # type: ignore[override]
+    def write(self, s: str) -> None:
         self.buf.append(s)
         if self.target is not None:
             self.target.write(s)
 
-    def flush(self) -> None:  # type: ignore[override]
+    def flush(self) -> None:
         if self.target is not None:
             self.target.flush()
 
@@ -204,6 +205,18 @@ def pick_bash(login_shell: bool) -> list[str]:
     return cmd
 
 
+# The script travels over stdin, which avoids command-line length limits.  bash must
+# read all of it before running anything: if bash read it line by line, any command
+# that reads stdin (cat, ssh, ffmpeg, ...) would swallow the rest of the script and the
+# job would still exit 0.  ``read`` is a builtin, so this does not depend on PATH.
+BOOTSTRAP = "IFS= read -r -d '' BITRAB_SCRIPT; eval \"$BITRAB_SCRIPT\" </dev/null"
+
+
+def prepare_stdin(stdin: Any) -> None:
+    """Send the script as UTF-8 with bare newlines on every platform."""
+    stdin.reconfigure(encoding="utf-8", newline="\n")
+
+
 def run_bash(
     script: str,
     *,
@@ -217,7 +230,7 @@ def run_bash(
     stderr_target: TextWriter | None = None,
     timeout: float | None = None,
 ) -> RunResult:
-    """Run a bash script via stdin."""
+    """Run a bash script.  The script's own stdin is empty, as in GitLab."""
     env_merged = merge_env(env)
 
     if os.name == "nt":
@@ -226,8 +239,8 @@ def run_bash(
     colors = colors_enabled(force_color)
     g, r, reset = (GREEN, RED, RESET) if colors else ("", "", "")
 
-    bash = pick_bash(login_shell or bool(os.environ.get("BITRAB_RUN_LOAD_BASHRC")))
-    robust_script_content = f"set -eo pipefail\n{script}"
+    bash = [*pick_bash(login_shell or bool(os.environ.get("BITRAB_RUN_LOAD_BASHRC"))), "-c", BOOTSTRAP]
+    robust_script_content = f"unset BITRAB_SCRIPT\nset -eo pipefail\n{script}"
 
     if mode not in {"stream", "capture"}:
         raise ValueError("mode must be 'stream' or 'capture'")
@@ -242,6 +255,7 @@ def run_bash(
             stderr=subprocess.PIPE,
             text=True,
         ) as proc:
+            prepare_stdin(proc.stdin)
             try:
                 out, err = proc.communicate(robust_script_content, timeout=timeout)
             except subprocess.TimeoutExpired as toe:
@@ -283,10 +297,8 @@ def run_bash(
                         buf.flush()
                         pending = []
         finally:
-            try:
+            with suppress(Exception):
                 pipe.close()
-            except Exception:  # nosec B110
-                pass
 
     process_killed_by_timeout = False
 
@@ -308,6 +320,7 @@ def run_bash(
         t_out.start()
         t_err.start()
 
+        prepare_stdin(proc.stdin)
         proc.stdin.write(robust_script_content)
         proc.stdin.close()
 
@@ -357,7 +370,12 @@ def auto_mode() -> str:
     return "stream"
 
 
-def run_colored(script: str, env=None, cwd=None, mode: str | None = None) -> RunResult:
+def run_colored(
+    script: str,
+    env: dict[str, str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+    mode: str | None = None,
+) -> RunResult:
     """
     Backward-compatible wrapper. Keeps streaming default in dev,
     but auto-switches to capture in pytest/CI, unless overridden via BITRAB_SUBPROC_MODE.
@@ -375,7 +393,7 @@ def run_colored(script: str, env=None, cwd=None, mode: str | None = None) -> Run
 
 
 @contextmanager
-def force_subproc_mode(mode: str):
+def force_subproc_mode(mode: str) -> Iterator[None]:
     """Temporarily force 'stream' or 'capture' without changing call sites."""
     if mode not in {"stream", "capture"}:
         raise ValueError("mode must be 'stream' or 'capture'")

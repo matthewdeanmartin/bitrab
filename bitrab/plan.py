@@ -3,18 +3,18 @@ from __future__ import annotations
 import copy
 import dataclasses
 import itertools
-import os
 import re
 from pathlib import Path
 from typing import Any
 
 from bitrab.config.loader import ConfigurationLoader
+from bitrab.config.refs import parse_ref_filter
 from bitrab.config.rules import evaluate_rules
 from bitrab.console import safe_print
 from bitrab.exceptions import GitlabRunnerError
 from bitrab.execution.job import JobExecutor
 from bitrab.execution.scheduler import StageOrchestrator
-from bitrab.execution.variables import VariableManager
+from bitrab.execution.variables import VariableManager, normalize_variables, stringify_variable
 from bitrab.models.pipeline import CacheConfig, DefaultConfig, JobConfig, PipelineConfig, RuleConfig
 
 DURATION_RE = re.compile(
@@ -98,10 +98,7 @@ def parse_rule_configs(rules_raw: Any) -> list[RuleConfig]:
                 if compare_raw is not None:
                     rule_compare_to = str(compare_raw)
 
-        variables_raw = raw.get("variables", {})
-        variables = (
-            {str(key): str(value) for key, value in variables_raw.items()} if isinstance(variables_raw, dict) else {}
-        )
+        variables = normalize_variables(raw.get("variables"))
         rules.append(
             RuleConfig(
                 if_expr=str(raw["if"]) if raw.get("if") is not None else None,
@@ -127,15 +124,10 @@ def apply_workflow_rules(
     if not isinstance(workflow, dict) or "rules" not in workflow:
         return raw_config, False
     rules = parse_rule_configs(workflow.get("rules"))
-    variables_raw = raw_config.get("variables", {})
-    variables = (
-        {str(key): str(value) for key, value in variables_raw.items()} if isinstance(variables_raw, dict) else {}
-    )
+    variables = normalize_variables(raw_config.get("variables"))
     manager = VariableManager(variables, project_dir=project_dir)
-    env = os.environ.copy()
-    env.update(manager.gitlab_ci_vars)
-    env.update(manager.base_variables)
     workflow_job = JobConfig(name="workflow", rules=rules)
+    env = manager.rules_environment(workflow_job)
     evaluate_rules(workflow_job, env, project_dir=project_dir, change_resolver=change_resolver)
     if workflow_job.when == "never":
         return raw_config, True
@@ -191,19 +183,28 @@ class PipelineProcessor:
         RESERVED_KEYWORDS: Reserved keywords in GitLab CI configuration.
     """
 
-    RESERVED_KEYWORDS = {
-        "stages",
-        "variables",
-        "default",
-        "include",
-        "image",
-        "services",
-        "before_script",
-        "after_script",
-        "cache",
-        "artifacts",
-        "extends",
-    }
+    RESERVED_KEYWORDS = frozenset(
+        {
+            "stages",
+            "variables",
+            "default",
+            "include",
+            "image",
+            "services",
+            "before_script",
+            "after_script",
+            "cache",
+            "artifacts",
+            "extends",
+            "workflow",
+        }
+    )
+
+    # Used when the file has no `stages:`.
+    DEFAULT_STAGES = ("build", "test", "deploy")
+    # Always available, and always first and last, whether or not they are listed.
+    FIRST_STAGE = ".pre"
+    LAST_STAGE = ".post"
 
     def process_config(self, raw_config: dict[str, Any]) -> PipelineConfig:
         """
@@ -222,9 +223,8 @@ class PipelineProcessor:
         raw_config = self.resolve_extends(raw_config)
 
         # Extract global configuration
-        stages = raw_config.get("stages", ["test"])
-        global_variables = raw_config.get("variables", {})
-        default_config = self.process_default_config(raw_config.get("default", {}))
+        global_variables = normalize_variables(raw_config.get("variables"))
+        default_config = self.process_default_config(raw_config)
 
         # Default cache: `default: cache:` wins over the (older) top-level
         # `cache:` alias; both act as the per-job default that a job-level
@@ -242,6 +242,8 @@ class PipelineProcessor:
                 job = self.process_job(name, job_data, default_config, global_variables, global_cache=global_cache)
                 jobs.append(job)
 
+        stages = self.resolve_stages(raw_config.get("stages"), jobs)
+
         # Expand parallel: N and parallel: matrix: directives
         jobs = self.expand_parallel_jobs(jobs, raw_config)
 
@@ -249,6 +251,32 @@ class PipelineProcessor:
         jobs = self.resolve_expanded_needs(jobs)
 
         return PipelineConfig(stages=stages, variables=global_variables, default=default_config, jobs=jobs)
+
+    def resolve_stages(self, declared: Any, jobs: list[JobConfig]) -> list[str]:
+        """Return the ordered stage list, rejecting jobs whose stage does not exist.
+
+        Such a job would otherwise never be scheduled, and the run would succeed
+        without it.  Implicit stages are listed only when a job uses them.
+        """
+        used = {job.stage for job in jobs}
+        implicit = {self.FIRST_STAGE, self.LAST_STAGE}
+        middle = (
+            [str(stage) for stage in declared if stage not in implicit]
+            if declared
+            else [stage for stage in self.DEFAULT_STAGES if stage in used] or ["test"]
+        )
+
+        available = {*(middle if declared else self.DEFAULT_STAGES), *implicit}
+        for job in jobs:
+            if job.stage not in available:
+                names = ", ".join([self.FIRST_STAGE, *(middle if declared else self.DEFAULT_STAGES), self.LAST_STAGE])
+                raise GitlabRunnerError(
+                    f"Job '{job.name}': stage '{job.stage}' does not exist; available stages are {names}"
+                )
+
+        first = [self.FIRST_STAGE] if self.FIRST_STAGE in used else []
+        last = [self.LAST_STAGE] if self.LAST_STAGE in used else []
+        return [*first, *middle, *last]
 
     def resolve_extends(self, raw_config: dict[str, Any]) -> dict[str, Any]:
         """Resolve all ``extends:`` directives in *raw_config*.
@@ -303,8 +331,7 @@ class PipelineProcessor:
         for name in list(all_jobs):
             resolve_one(name, [])
 
-        for name, data in resolved.items():
-            raw_config[name] = data
+        raw_config.update(resolved)
 
         return raw_config
 
@@ -331,20 +358,22 @@ class PipelineProcessor:
                 result[key] = value
         return result
 
-    def process_default_config(self, default_data: dict[str, Any]) -> DefaultConfig:
+    def process_default_config(self, raw_config: dict[str, Any]) -> DefaultConfig:
         """
-        Process default configuration block.
+        Process the ``default:`` block and its older top-level equivalents.
 
         Args:
-            default_data: The default configuration dictionary.
+            raw_config: The whole configuration; ``default: before_script`` wins
+                over a top-level ``before_script``, and likewise ``after_script``.
 
         Returns:
             A DefaultConfig object.
         """
+        default_data = raw_config.get("default") or {}
         return DefaultConfig(
-            before_script=self.ensure_list(default_data.get("before_script", [])),
-            after_script=self.ensure_list(default_data.get("after_script", [])),
-            variables=default_data.get("variables", {}),
+            before_script=self.ensure_list(default_data.get("before_script", raw_config.get("before_script"))),
+            after_script=self.ensure_list(default_data.get("after_script", raw_config.get("after_script"))),
+            variables=normalize_variables(default_data.get("variables")),
         )
 
     # GitLab allows at most 4 cache entries per job and 2 files per key.
@@ -449,16 +478,16 @@ class PipelineProcessor:
         variables: dict[str, str] = {}
         variables.update(global_vars)
         variables.update(default.variables)
-        variables.update(job_data.get("variables", {}))
+        variables.update(normalize_variables(job_data.get("variables")))
 
-        # Scripts: job overrides default
-        before_script = self.ensure_list(job_data.get("before_script", []))
-        if not before_script:
-            before_script = default.before_script
-
-        after_script = self.ensure_list(job_data.get("after_script", []))
-        if not after_script:
-            after_script = default.after_script
+        # Scripts: a job-level key replaces the default, even when it is an empty list
+        before_script, after_script = (
+            default_value if job_data.get(key) is None else self.ensure_list(job_data[key])
+            for key, default_value in (
+                ("before_script", default.before_script),
+                ("after_script", default.after_script),
+            )
+        )
 
         # GitLab-aligned retry parsing
         retry_cfg = job_data.get("retry", 0)
@@ -550,6 +579,13 @@ class PipelineProcessor:
         # rules: conditional execution
         rules = parse_rule_configs(job_data.get("rules", []))
 
+        # only/except and other keywords that decide whether the job may run at all
+        only_refs, only_problems = parse_ref_filter(job_data.get("only"), "only")
+        except_refs, except_problems = parse_ref_filter(job_data.get("except"), "except")
+        unsupported = [*only_problems, *except_problems]
+        if "trigger" in job_data:
+            unsupported.append("trigger")
+
         # when keyword
         when = job_data.get("when", "on_success")
         if when not in {"on_success", "on_failure", "always", "manual", "never", "delayed"}:
@@ -583,6 +619,9 @@ class PipelineProcessor:
             artifacts_dotenv=artifacts_dotenv,
             dependencies=dependencies,
             cache=cache,
+            only_refs=only_refs,
+            except_refs=except_refs,
+            unsupported=unsupported,
             resource_group=(str(job_data["resource_group"]) if job_data.get("resource_group") is not None else None),
         )
 
@@ -641,9 +680,9 @@ class PipelineProcessor:
                     for key in keys:
                         val = entry[key]
                         if isinstance(val, list):
-                            value_lists.append([str(v) for v in val])
+                            value_lists.append([stringify_variable(v) for v in val])
                         else:
-                            value_lists.append([str(val)])
+                            value_lists.append([stringify_variable(val)])
                     for combo in itertools.product(*value_lists):
                         all_combos.append(dict(zip(keys, combo, strict=False)))
 
@@ -735,21 +774,41 @@ class PipelineProcessor:
 
         return jobs
 
-    def ensure_list(self, value: str | list[str]) -> list[str]:
+    def ensure_list(self, value: Any) -> list[str]:
         """
-        Ensure a value is a list of strings.
+        Ensure a script value is a flat list.
 
         Args:
-            value: The value to ensure.
+            value: A string, or a list that may contain nested lists (YAML
+                anchors used as list items produce those).
 
         Returns:
-            A list of strings.
+            The commands in order.
         """
         if isinstance(value, str):
             return [value]
         if isinstance(value, list):
-            return value
+            return [
+                command for item in value for command in (self.ensure_list(item) if isinstance(item, list) else [item])
+            ]
         return []
+
+
+def reject_unsupported_jobs(pipeline: PipelineConfig) -> None:
+    """Refuse a run that would start jobs bitrab cannot run faithfully.
+
+    Running them anyway would report success for work that never happened, or start
+    a deploy whose filter was not understood.
+    """
+    problems = [
+        f"'{job.name}' uses {', '.join(job.unsupported)}"
+        for job in pipeline.jobs
+        if job.unsupported and job.when not in {"never", "manual"}
+    ]
+    if problems:
+        raise GitlabRunnerError(
+            f"Not supported locally: {'; '.join(problems)}. Use --jobs or --stage to run the other jobs."
+        )
 
 
 class LocalGitLabRunner:
@@ -763,11 +822,8 @@ class LocalGitLabRunner:
     """
 
     def __init__(self, base_path: Path | None = None):
-        if not base_path:
-            self.base_path = Path.cwd()
-        else:
-            self.base_path = base_path
-        self.loader = ConfigurationLoader(base_path)
+        self.base_path = (base_path or Path.cwd()).resolve()
+        self.loader = ConfigurationLoader(self.base_path)
         self.processor = PipelineProcessor()
         self.job_executor: JobExecutor | None = None
         self.orchestrator: StageOrchestrator | None = None
@@ -870,14 +926,14 @@ class LocalGitLabRunner:
         # Set up execution components
         variable_manager = VariableManager(pipeline.variables, project_dir=self.base_path)
 
-        # Evaluate rules for each job
-        # We use a base environment (os + global + builtin) for rule evaluation
-        base_env = os.environ.copy()
-        base_env.update(variable_manager.gitlab_ci_vars)
-        base_env.update(variable_manager.base_variables)
-
         for job in pipeline.jobs:
-            evaluate_rules(job, base_env, project_dir=self.base_path, change_resolver=change_resolver)
+            evaluate_rules(
+                job,
+                variable_manager.rules_environment(job),
+                project_dir=self.base_path,
+                change_resolver=change_resolver,
+            )
+        reject_unsupported_jobs(pipeline)
 
         self.job_executor = JobExecutor(
             variable_manager, dry_run=dry_run, project_dir=self.base_path, cache_enabled=not no_cache
@@ -1037,4 +1093,4 @@ def persist_run_log(
         if warn:
             safe_print(warn)
     except Exception as exc:  # pylint: disable=broad-except
-        logging.debug("Failed to persist run log: %s", exc)
+        logging.getLogger(__name__).debug("Failed to persist run log: %s", exc)

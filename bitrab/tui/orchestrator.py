@@ -25,11 +25,12 @@ from typing import TYPE_CHECKING, Any
 
 from bitrab.execution.events import EventCollector
 from bitrab.execution.fingerprint import FingerprintManager
-from bitrab.execution.job import JobExecutor, RunResult
-from bitrab.execution.shell import TextWriter
-from bitrab.execution.stage_runner import JobOutcome, PipelineCallbacks, StagePipelineRunner, sanitize_job_name
+from bitrab.execution.job import JobExecutor
+from bitrab.execution.shell import RunResult, TextWriter
+from bitrab.execution.stage_runner import JobOutcome, PipelineCallbacks, StagePipelineRunner, WorkerFunc
 from bitrab.models.pipeline import JobConfig, PipelineConfig
 from bitrab.mutation import MutationConfig, ParallelBackendConfig, WorktreeConfig
+from bitrab.utils import sanitize_job_name
 
 if TYPE_CHECKING:
     from bitrab.tui.app import PipelineApp
@@ -46,8 +47,8 @@ class QueueWriter:
     Must be at module level (not nested) to be picklable under spawn context.
     """
 
-    def __init__(self, queue: Any, job_name: str) -> None:
-        self.queue = queue
+    def __init__(self, output_queue: Any, job_name: str) -> None:
+        self.queue = output_queue
         self.job_name = job_name
 
     def write(self, s: str) -> None:
@@ -203,7 +204,7 @@ class TUICallbacks(PipelineCallbacks):
     def make_output_writer(self, job: JobConfig, job_dir: Path) -> TextWriter | None:
         return QueueWriter(self.output_queue, job.name)
 
-    def get_worker_func(self):
+    def get_worker_func(self) -> WorkerFunc:
         return run_single_job_queued
 
     def make_worker_args(self, job: JobConfig, job_dir: Path) -> dict[str, Any]:
@@ -213,7 +214,7 @@ class TUICallbacks(PipelineCallbacks):
         # Drain any remaining queue items after serial execution
         self.drain_remaining()
 
-    def poll_during_parallel(self, futures: dict) -> None:
+    def poll_during_parallel(self, futures: dict[Any, JobConfig]) -> None:
         """Drain the output queue while parallel futures are running."""
         from bitrab.tui.app import JobOutput
 
@@ -312,11 +313,11 @@ class CIFileCallbacks(PipelineCallbacks):
         log_path = job_dir / "output.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_paths[job.name] = log_path
-        writer = open(log_path, "w", encoding="utf-8")  # noqa: SIM115
+        writer = open(log_path, "w", encoding="utf-8")  # noqa: SIM115  # pylint: disable=consider-using-with
         self.open_writers[job.name] = writer
         return writer
 
-    def get_worker_func(self):
+    def get_worker_func(self) -> WorkerFunc:
         return run_single_job_file
 
     def make_worker_args(self, job: JobConfig, job_dir: Path) -> dict[str, Any]:
@@ -497,11 +498,11 @@ class TUIOrchestrator:
         summary = self.event_collector_instance.summary()
         print(summary.format_text())
 
-    def drain_queue_sync(self, queue: Any, app: PipelineApp, job_output_cls: Any) -> None:
+    def drain_queue_sync(self, output_queue: Any, app: PipelineApp, job_output_cls: Any) -> None:
         """Drain remaining items from queue after single-job inline execution."""
         while True:
             try:
-                job_name, text = queue.get_nowait()
+                job_name, text = output_queue.get_nowait()
                 if text is not None:
                     app.call_from_thread(app.post_message, job_output_cls(job_name, text))
             except Empty:

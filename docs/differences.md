@@ -14,7 +14,7 @@ That changes the economics and the tradeoffs:
 - local debugging is easier
 - queueing disappears when you run on your workstation
 - isolation is weaker
-- parallel jobs can still interfere if you disable worktrees or run outside a git checkout
+- parallel jobs share the project directory, so they can interfere unless you opt in to worktrees
 
 ## Support matrix
 
@@ -47,13 +47,14 @@ That changes the economics and the tradeoffs:
 | `services:`                                          | Sidecar containers            | Ignored                                  |
 | `cache:`                                             | Shared cache semantics        | Supported locally (subset; see Cache)    |
 | `workflow: rules`                                    | Pipeline-level creation rules | Supported; skipped runs exit 3            |
-| `trigger:`                                           | Child or downstream pipelines | Error                                    |
+| `trigger:`                                           | Child or downstream pipelines | Error; select other jobs with `--jobs`   |
 | `resource_group:`                                    | Cross-run mutex               | Supported with local file locks           |
 | `environment:`                                       | Deployment metadata           | Ignored                                  |
 | `release:`                                           | GitLab release creation       | Ignored                                  |
 | `pages` job                                          | GitLab Pages deployment       | Script runs, no deployment               |
 | `inputs:`                                            | Pipeline/component inputs     | Error                                    |
-| `only:` / `except:`                                  | Legacy ref filters            | Not enforced locally                     |
+| `only:` / `except:` refs                             | Legacy ref filters            | Supported                                |
+| `only:` / `except:` other forms                      | Variables, changes, ...       | Error; the job is refused                |
 
 ## Includes
 
@@ -87,8 +88,21 @@ Bitrab can evaluate local `rules:` expressions and `exists:` checks, but it does
 context. That means GitLab-only variables or diff-driven logic can be absent or meaningless on your
 machine.[^rules][^vars]
 
-`only:` and `except:` are not enforced, so do not depend on them to protect a local run from deployment-style
-jobs.[^plan]
+Rule expressions support the full GitLab syntax: both quote styles, `null`, comparing two variables, parentheses, regex
+flags, and patterns stored in variables. An expression that does not parse is an error, never a silent skip. Unset and
+empty variables are treated alike, so `$CI_COMMIT_TAG == null` works as it does on GitLab.
+
+`only:` and `except:` work for refs: branch and tag names, `/regex/`, `branches`, `tags`, and pipeline sources such as
+`schedules`. When a branch is checked out, the run counts as a branch pipeline even if its `HEAD` is tagged, so tag-only
+release jobs stay out. A job using another form (`variables:`, `changes:`, `kubernetes:`) is refused.[^plan]
+
+`when: manual` jobs never start on their own, including when a matching rule has no `when:` of its own. In a DAG, jobs
+that need a manual or skipped job are skipped too.
+
+## Variables
+
+Values may be numbers, booleans, or the `{value:, description:, expand:}` form. `$NAME` and `${NAME}` references are
+expanded before the job starts, in any order; an unknown name expands to nothing, and `$$` gives a literal `$`.
 
 ### Baseline selection for `rules: changes`
 
@@ -141,9 +155,10 @@ to GitLab or attach them to a pipeline record.[^artifacts]
 
 ## Parallel execution is lighter-weight, not runner-isolated
 
-Parallelism in bitrab is about faster execution on a single host, not strict runner isolation. For real runs in a Git
-checkout, bitrab uses per-job git worktrees by default when it can. If you disable worktrees, run outside a git repo, or
-choose `--serial`, jobs run in the project root instead.[^stage][^cli]
+Parallelism in bitrab is about faster execution on a single host, not strict runner isolation. By
+default, jobs share the project directory: startup is fast and every job sees your uncommitted changes, but jobs that
+write the same files can collide. Pass `--worktrees`, or set `use_git_worktrees = true`, to give each parallel job its own
+checkout of `HEAD` instead.[^stage][^cli]
 
 ## Mutation detection is a bitrab-only feature
 

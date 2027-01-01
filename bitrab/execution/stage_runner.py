@@ -20,7 +20,7 @@ import os
 import subprocess  # nosec
 import sys
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -31,10 +31,12 @@ from bitrab.execution.artifacts import (
     collect_dotenv_report,
     inject_dependencies,
     load_dotenv_reports,
+    reset_job_outputs,
 )
 from bitrab.execution.fingerprint import FingerprintManager
-from bitrab.execution.job import JobExecutor, JobRuntimeContext, RunResult
-from bitrab.execution.shell import TextWriter
+from bitrab.execution.job import JobExecutor, JobRuntimeContext, interrupt_requested
+from bitrab.execution.shell import RunResult, TextWriter
+from bitrab.execution.variables import escape_references
 from bitrab.folder import ensure_bitrab_dir
 from bitrab.git_worktree import can_use_worktrees, job_worktree
 from bitrab.models.pipeline import JobConfig, PipelineConfig
@@ -71,6 +73,8 @@ class PipelineCallbacks:
     Every method has a no-op default so callers only need to override what they
     care about.
     """
+
+    # pylint: disable=unused-argument
 
     def on_pipeline_start(self, pipeline: PipelineConfig, max_workers: int) -> None:
         """Called once before any stages run."""
@@ -210,6 +214,26 @@ def default_worker(
     return executor.job_history
 
 
+def with_dotenv_variables(job: JobConfig, dotenv_vars: dict[str, str]) -> JobConfig:
+    """Return *job* with upstream dotenv values added below its own variables.
+
+    The values are data, not references, so they are escaped against expansion.
+    """
+    literals = {name: escape_references(value) for name, value in dotenv_vars.items()}
+    return dataclasses.replace(job, variables={**literals, **job.variables})
+
+
+def report_manual_skip(job: JobConfig) -> None:
+    """Tell the user a manual job was left out.
+
+    GitLab pauses and shows a Play button; streaming and CI runs cannot wait for
+    input, so without this the user is left wondering why the job never ran.
+    """
+    from bitrab.console import safe_print
+
+    safe_print(f"⚠️  Job '{job.name}' (when: manual) skipped — bitrab does not pause for manual gating.")
+
+
 def scope_executor_to_worktree(executor: JobExecutor, worktree_path: Path) -> JobExecutor:
     """Return a shallow copy of *executor* whose ``project_dir`` is the worktree.
 
@@ -267,8 +291,7 @@ def worktree_worker(
         inject_dependencies(job, pdir, completed_jobs, effective_dir=wt_path)
         dotenv_vars = load_dotenv_reports(job, pdir, completed_jobs)
         if dotenv_vars:
-            merged = {**dotenv_vars, **job.variables}
-            job = dataclasses.replace(job, variables=merged)
+            job = with_dotenv_variables(job, dotenv_vars)
 
         succeeded = True
         history: list[RunResult] = []
@@ -409,7 +432,7 @@ class BaseRunner:
         self.completed_jobs.append(outcome.job.name)
         cb.on_job_complete(outcome)
 
-    def make_pool(self, max_workers: int):
+    def make_pool(self, max_workers: int) -> ProcessPoolExecutor | ThreadPoolExecutor:
         """Create the appropriate executor pool based on backend config."""
         if self.parallel_backend.backend == "thread":
             return ThreadPoolExecutor(max_workers=max_workers)
@@ -445,6 +468,7 @@ class BaseRunner:
             cb.on_job_start(job)
             dotenv_vars: dict[str, str] = {}
             if not self.job_executor.dry_run:
+                reset_job_outputs(job.name, self.job_executor.project_dir)
                 inject_dependencies(job, self.job_executor.project_dir, self.completed_jobs)
                 dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self.completed_jobs)
             writer = cb.make_output_writer(job, job_dir)
@@ -452,7 +476,7 @@ class BaseRunner:
                 job, job_dir=job_dir, output_writer=writer, extra_env=dotenv_vars or None
             )
             ctx = cb.enrich_context(ctx)
-            succeeded = True
+            succeeded = False
 
             snap: MutationSnapshot | None = None
             if snapshot_mutations and self.mutation_config.enabled and not self.job_executor.dry_run:
@@ -464,9 +488,9 @@ class BaseRunner:
 
             try:
                 self.job_executor.execute_job(ctx=ctx)
+                succeeded = True
                 outcome = JobOutcome(job=job, success=True, history=list(self.job_executor.job_history))
-            except BaseException as exc:
-                succeeded = False
+            except Exception as exc:
                 allowed = is_failure_allowed(job, exc)
                 outcome = JobOutcome(
                     job=job,
@@ -504,92 +528,105 @@ class BaseRunner:
     ) -> list[JobOutcome]:
         """Execute *jobs* across processes/threads using the configured pool."""
         cb = self.callbacks
-        outcomes: list[JobOutcome] = []
 
         wf = cb.get_worker_func()
         inner_worker: WorkerFunc = wf if wf is not None else default_worker
         use_worktrees = self.use_worktrees()
 
         with self.make_pool(pool_size) as pool:
-            futures: dict[Any, JobConfig] = {}
-            for job in jobs:
-                memoized = self.check_memoized(job)
-                if memoized is not None:
-                    self.complete_memoized(memoized)
-                    outcomes.append(memoized)
-                    continue
+            try:
+                return self.dispatch_parallel(pool, jobs, inner_worker, use_worktrees)
+            except KeyboardInterrupt:
+                interrupt_requested.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
-                job_dir = self.make_job_dir(job)
-                cb.on_job_start(job)
-                if not self.job_executor.dry_run and not use_worktrees:
-                    # Outside worktree mode, inject/collect bracket the outer
-                    # pool.submit.  Under worktrees, worktree_worker handles
-                    # both inside the isolated checkout.
-                    inject_dependencies(job, self.job_executor.project_dir, self.completed_jobs)
-                    # Bake upstream dotenv-report variables into this job's variables
-                    # so they survive the process boundary.  Job-level variables win
-                    # (they are already in job.variables and override dotenv).
-                    dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self.completed_jobs)
-                    if dotenv_vars:
-                        merged = {**dotenv_vars, **job.variables}
-                        job = dataclasses.replace(job, variables=merged)
-                extra = cb.make_worker_args(job, job_dir)
+    def dispatch_parallel(
+        self,
+        pool: ProcessPoolExecutor | ThreadPoolExecutor,
+        jobs: list[JobConfig],
+        inner_worker: WorkerFunc,
+        use_worktrees: bool,
+    ) -> list[JobOutcome]:
+        """Submit *jobs* to *pool* and process their results as they finish."""
+        cb = self.callbacks
+        outcomes: list[JobOutcome] = []
+        futures: dict[Any, JobConfig] = {}
+        for configured_job in jobs:
+            job = configured_job
+            memoized = self.check_memoized(job)
+            if memoized is not None:
+                self.complete_memoized(memoized)
+                outcomes.append(memoized)
+                continue
 
-                if use_worktrees:
-                    fut = pool.submit(
-                        worktree_worker,
-                        job,
-                        self.job_executor,
-                        job_dir,
-                        inner_worker=inner_worker,
-                        project_dir=str(self.job_executor.project_dir),
-                        worktree_root=(
-                            str(self.worktree_config.root) if self.worktree_config.root is not None else None
-                        ),
-                        completed_jobs=list(self.completed_jobs),
-                        **extra,
+            job_dir = self.make_job_dir(job)
+            cb.on_job_start(job)
+            if not self.job_executor.dry_run:
+                reset_job_outputs(job.name, self.job_executor.project_dir)
+            if not self.job_executor.dry_run and not use_worktrees:
+                # Outside worktree mode, inject/collect bracket the outer
+                # pool.submit.  Under worktrees, worktree_worker handles
+                # both inside the isolated checkout.
+                inject_dependencies(job, self.job_executor.project_dir, self.completed_jobs)
+                # Bake upstream dotenv-report variables into this job's variables
+                # so they survive the process boundary.  Job-level variables win
+                # (they are already in job.variables and override dotenv).
+                dotenv_vars = load_dotenv_reports(job, self.job_executor.project_dir, self.completed_jobs)
+                if dotenv_vars:
+                    job = with_dotenv_variables(job, dotenv_vars)
+            extra = cb.make_worker_args(job, job_dir)
+
+            if use_worktrees:
+                fut: Future[Any] = pool.submit(
+                    worktree_worker,
+                    job,
+                    self.job_executor,
+                    job_dir,
+                    inner_worker=inner_worker,
+                    project_dir=str(self.job_executor.project_dir),
+                    worktree_root=(str(self.worktree_config.root) if self.worktree_config.root is not None else None),
+                    completed_jobs=list(self.completed_jobs),
+                    **extra,
+                )
+            else:
+                fut = pool.submit(inner_worker, job, self.job_executor, job_dir, **extra)
+            futures[fut] = job
+
+        # Poll while futures are running (allows TUI queue draining etc.)
+        pending = set(futures.keys())
+        while pending:
+            cb.poll_during_parallel(futures)
+            done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+            if not done:
+                continue
+            for fut in done:
+                job = futures[fut]
+                succeeded = True
+                try:
+                    result = fut.result()
+                    history: list[RunResult] = result[0] if use_worktrees else result
+                    self.job_executor.job_history.extend(history)
+                    outcome = JobOutcome(job=job, success=True, history=history)
+                except Exception as exc:
+                    succeeded = False
+                    allowed = is_failure_allowed(job, exc)
+                    outcome = JobOutcome(
+                        job=job,
+                        success=allowed,
+                        error=exc,
+                        allowed_failure=allowed,
                     )
-                else:
-                    fut = pool.submit(inner_worker, job, self.job_executor, job_dir, **extra)
-                futures[fut] = job
+                if not self.job_executor.dry_run and not use_worktrees:
+                    # Under worktrees the worker already collected before tearing
+                    # the worktree down, including the failure path.
+                    collect_artifacts(job, self.job_executor.project_dir, succeeded)
+                    collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
+                self.record_fingerprint(job, succeeded)
+                self.completed_jobs.append(job.name)
 
-            # Poll while futures are running (allows TUI queue draining etc.)
-            pending = set(futures.keys())
-            while pending:
-                cb.poll_during_parallel(futures)
-                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                if not done:
-                    continue
-                for fut in done:
-                    job = futures[fut]
-                    succeeded = True
-                    try:
-                        result = fut.result()
-                        if use_worktrees:
-                            history, _wt_path = result  # type: ignore[misc]
-                        else:
-                            history = result
-                        self.job_executor.job_history.extend(history)
-                        outcome = JobOutcome(job=job, success=True, history=history)
-                    except BaseException as exc:
-                        succeeded = False
-                        allowed = is_failure_allowed(job, exc)
-                        outcome = JobOutcome(
-                            job=job,
-                            success=allowed,
-                            error=exc,
-                            allowed_failure=allowed,
-                        )
-                    if not self.job_executor.dry_run and not use_worktrees:
-                        # Under worktrees the worker already collected before tearing
-                        # the worktree down, including the failure path.
-                        collect_artifacts(job, self.job_executor.project_dir, succeeded)
-                        collect_dotenv_report(job, self.job_executor.project_dir, succeeded)
-                    self.record_fingerprint(job, succeeded)
-                    self.completed_jobs.append(job.name)
-
-                    outcomes.append(outcome)
-                    cb.on_job_complete(outcome)
+                outcomes.append(outcome)
+                cb.on_job_complete(outcome)
 
         return outcomes
 
@@ -622,6 +659,7 @@ class StagePipelineRunner(BaseRunner):
             dag_runner.execute_pipeline(pipeline)
             return
 
+        interrupt_requested.clear()
         cb = self.callbacks
         if self.fingerprints is not None:
             self.fingerprints.prepare(pipeline)
@@ -643,19 +681,11 @@ class StagePipelineRunner(BaseRunner):
                 all_stage_jobs = jobs_by_stage.get(stage, [])
                 stage_jobs = filter_jobs_by_when(all_stage_jobs, prior_had_failure)
 
-                # Surface manual jobs that this run silently dropped — GitLab pauses
-                # the pipeline and shows a Play button, but bitrab's streaming/CI path
-                # has no way to wait for human input, so the user is otherwise left
-                # wondering why their deploy job never ran.
                 manual_skipped = [j for j in all_stage_jobs if j.when == "manual"]
                 if manual_skipped:
                     has_manual_skipped = True
-                    from bitrab.console import safe_print
-
-                    for j in manual_skipped:
-                        safe_print(
-                            f"⚠️  Job '{j.name}' (when: manual) skipped — bitrab does not pause for manual gating."
-                        )
+                    for job in manual_skipped:
+                        report_manual_skip(job)
 
                 if not stage_jobs:
                     cb.on_stage_skip(stage)
@@ -671,10 +701,6 @@ class StagePipelineRunner(BaseRunner):
                     success = False
                     if first_error is None:
                         first_error = hard_failures[0].error
-
-                # Allowed failures count as "failure" for on_failure job filtering
-                if any(o.allowed_failure for o in outcomes):
-                    prior_had_failure = True
 
             if cb.is_cancelled():
                 cb.on_cancelled()
@@ -707,7 +733,33 @@ def has_dag_jobs(pipeline: PipelineConfig) -> bool:
     return any(job.needs for job in pipeline.jobs)
 
 
-def build_dag(pipeline: PipelineConfig) -> TopologicalSorter:
+def jobs_in_earlier_stages(pipeline: PipelineConfig) -> dict[str, list[str]]:
+    """Map each job name to the names of all jobs in strictly earlier stages."""
+    jobs_by_stage = organize_jobs_by_stage(pipeline)
+    earlier: list[str] = []
+    result: dict[str, list[str]] = {}
+    for stage in pipeline.stages:
+        names = [job.name for job in jobs_by_stage.get(stage, [])]
+        result.update({name: list(earlier) for name in names})
+        earlier.extend(names)
+    return result
+
+
+def dag_job_is_runnable(job: JobConfig, earlier: list[str], failed: set[str], blocked: set[str]) -> bool:
+    """Decide whether a job whose dependencies have all settled should run.
+
+    A job with ``needs:`` answers only for the jobs it names, and does not run if
+    any of them was itself skipped.  Other jobs answer for all earlier stages.
+    """
+    if job.when == "always":
+        return True
+    upstream_failed = any(name in failed for name in (job.needs or earlier))
+    if job.when == "on_failure":
+        return upstream_failed
+    return not upstream_failed and not any(name in blocked for name in job.needs)
+
+
+def build_dag(pipeline: PipelineConfig) -> TopologicalSorter[str]:
     """Build a TopologicalSorter from pipeline jobs.
 
     Mixed mode: jobs without ``needs:`` get synthetic dependencies on every job
@@ -718,7 +770,7 @@ def build_dag(pipeline: PipelineConfig) -> TopologicalSorter:
     # Build a set of jobs in each stage, ordered by pipeline.stages
     prior_stage_jobs: list[str] = []
 
-    ts: TopologicalSorter = TopologicalSorter()
+    ts: TopologicalSorter[str] = TopologicalSorter()
     for stage in pipeline.stages:
         stage_jobs = jobs_by_stage.get(stage, [])
         for job in stage_jobs:
@@ -764,6 +816,7 @@ class DagPipelineRunner(BaseRunner):
 
     def execute_pipeline(self, pipeline: PipelineConfig) -> None:
         """Run all jobs respecting DAG dependencies."""
+        interrupt_requested.clear()
         cb = self.callbacks
         if self.fingerprints is not None:
             self.fingerprints.prepare(pipeline)
@@ -779,6 +832,9 @@ class DagPipelineRunner(BaseRunner):
         success = True
         first_error: BaseException | None = None
         failed_jobs: set[str] = set()  # jobs that hard-failed
+        blocked_jobs: set[str] = set()  # jobs that were due but never ran
+        earlier_jobs = jobs_in_earlier_stages(pipeline)
+        has_manual_skipped = False
 
         try:
             while ts.is_active():
@@ -799,24 +855,18 @@ class DagPipelineRunner(BaseRunner):
                         # Dependency named a job that doesn't exist — mark done and skip
                         ts.done(name)
                         continue
-                    when = job.when
-                    skip = False
-                    if when in {"never", "manual"}:
-                        skip = True
-                    elif when == "on_failure":
-                        if not failed_jobs:
-                            skip = True
-                    elif when == "always":
-                        pass  # always runs
-                    else:  # on_success
-                        # Check if any dependency failed
-                        if job.needs:
-                            if any(dep in failed_jobs for dep in job.needs):
-                                skip = True
-                        elif failed_jobs:
-                            skip = True
-
-                    if skip:
+                    if job.when == "never":
+                        # Excluded by rules: not part of this pipeline, so nothing waits for it.
+                        ts.done(name)
+                        continue
+                    if job.when == "manual":
+                        has_manual_skipped = True
+                        report_manual_skip(job)
+                        runnable = False
+                    else:
+                        runnable = dag_job_is_runnable(job, earlier_jobs[name], failed_jobs, blocked_jobs)
+                    if not runnable:
+                        blocked_jobs.add(name)
                         ts.done(name)
                         continue
                     ready_jobs.append(job)
@@ -847,8 +897,6 @@ class DagPipelineRunner(BaseRunner):
                         success = False
                         if first_error is None:
                             first_error = outcome.error
-                    if outcome.allowed_failure:
-                        failed_jobs.add(outcome.job.name)
 
             if cb.is_cancelled():
                 cb.on_cancelled()
@@ -863,6 +911,8 @@ class DagPipelineRunner(BaseRunner):
             success = False
             raise
         finally:
+            if has_manual_skipped and success:
+                cb.on_pipeline_awaiting_manual()
             cb.on_pipeline_complete(success)
 
     def run_batch(self, jobs: list[JobConfig]) -> list[JobOutcome]:

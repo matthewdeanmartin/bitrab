@@ -78,7 +78,7 @@ def test_remote_include_size_limit_names_url(tmp_path):
     oversized = b"x" * (MAX_REMOTE_INCLUDE_BYTES + 1)
     with patch("urllib3.PoolManager") as pool:
         pool.return_value.request.return_value = response(oversized)
-        with pytest.raises(GitlabRunnerError, match="example.test.*size limit"):
+        with pytest.raises(GitlabRunnerError, match=r"example\.test.*size limit"):
             ConfigurationLoader(tmp_path).load_config(config)
 
 

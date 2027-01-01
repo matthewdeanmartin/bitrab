@@ -54,7 +54,7 @@ def test_variable_substitution_with_quotes(tmp_path: Path):
 # Failing test: Expects '$UNIQUE_VAR_123' in output, but due to bug, it's expanded to empty string.
 def test_variable_substitution_with_dollar_sign(tmp_path: Path, capsys):
     config_path = tmp_path / ".gitlab-ci.yml"
-    write_yaml(config_path, {"job": {"variables": {"VAR": "$UNIQUE_VAR_123"}, "script": ['echo "$VAR"']}})
+    write_yaml(config_path, {"job": {"variables": {"VAR": "$$UNIQUE_VAR_123"}, "script": ['echo "$VAR"']}})
 
     runner = LocalGitLabRunner(base_path=tmp_path)
     runner.run_pipeline(config_path)

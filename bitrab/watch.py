@@ -11,6 +11,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from bitrab.config.loader import ConfigurationLoader
+from bitrab.config.paths import project_root_for
 from bitrab.console import safe_print
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def collect_watched_paths(config_path: Path) -> set[Path]:
     Returns:
         Set of resolved absolute Paths for all transitively included local files.
     """
-    loader = ConfigurationLoader(base_path=config_path.parent)
+    loader = ConfigurationLoader(base_path=project_root_for(config_path))
     return loader.collect_include_paths(config_path)
 
 
@@ -74,7 +75,7 @@ def run_watch(
     """
     from bitrab.plan import LocalGitLabRunner
 
-    base_path = config_path.parent
+    base_path = project_root_for(config_path)
     runner = LocalGitLabRunner(base_path=base_path)
 
     def run() -> None:

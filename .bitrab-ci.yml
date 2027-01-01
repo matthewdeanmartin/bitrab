@@ -51,7 +51,7 @@ install:
 lint:
   stage: test
   variables:
-    BITRAB_FINGERPRINT_PATHS: "bitrab/**/*.py,test/**/*.py,scripts/lint.sh,pyproject.toml"
+    BITRAB_FINGERPRINT_PATHS: "bitrab/**/*.py,test/**/*.py,scripts/lint.sh,.pylintrc,pyproject.toml"
   script: >-
     ./scripts/lint.sh
   allow_failure: false
@@ -110,7 +110,7 @@ bandit:
 check_docs:
   stage: docs
   variables:
-    BITRAB_FINGERPRINT_PATHS: "docs/**/*.md,README.md,mkdocs.yml,scripts/check_docs.sh,private_dictionary.txt"
+    BITRAB_FINGERPRINT_PATHS: "bitrab/**/*.py,docs/**/*.md,README.md,CHANGELOG.md,pyproject.toml,scripts/check_docs.sh,private_dictionary.txt"
   script: >-
     ./scripts/check_docs.sh
   allow_failure: false
@@ -123,7 +123,7 @@ build_docs:
     ./scripts/build_docs.sh
   artifacts:
     paths:
-      - docs/
+      - build/docs/
 
 # ---------------------------------------------------------------------------
 # BUILD STAGE

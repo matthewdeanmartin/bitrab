@@ -18,14 +18,14 @@ class Colors:
     GREEN_BG = "\033[42m"
 
     @classmethod
-    def disable(cls):
+    def disable(cls) -> None:
         """Disable all color output."""
         for attr in dir(cls):
             if isinstance(getattr(cls, attr), str) and getattr(cls, attr).startswith("\033"):
                 setattr(cls, attr, "")
 
     @classmethod
-    def enable(cls):
+    def enable(cls) -> None:
         """Enable all color output."""
         cls.HEADER = "\033[95m"
         cls.OKBLUE = "\033[94m"

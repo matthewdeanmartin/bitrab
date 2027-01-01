@@ -17,7 +17,7 @@ Use this skill when you need to design, validate, or run GitLab-style local CI w
   - `just quality-gate`
 - Direct command:
   - `uv run bitrab -c .bitrab-ci.yml validate`
-  - `uv run bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thread --no-worktrees`
+  - `uv run bitrab -c .bitrab-ci.yml run --no-tui --parallel 4 --parallel-backend thread`
 
 ## Rules of thumb
 
@@ -26,7 +26,7 @@ Use this skill when you need to design, validate, or run GitLab-style local CI w
 3. Keep read-only quality gates parallel. Use one stage with independent jobs unless you need DAG ordering.
 4. Use `--serial` for mutating jobs such as formatters, autofixers, or code generation that should write into the real checkout.
 5. For this repo, avoid nested `uv run` inside bitrab job scripts. Run bitrab itself under `uv run`, then use plain `python -m ...` or shell commands inside jobs so parallel runs reuse the active environment cleanly.
-6. Prefer `--parallel-backend thread --no-worktrees` for this repository's quality gate. The jobs are shell-heavy and already spawn subprocesses, so thread orchestration avoids extra process-pool overhead, and `--no-worktrees` avoids recursive lint/test traversal into `.bitrab/worktrees/`.
+6. Prefer `--parallel-backend thread` for this repository's quality gate. The jobs are shell-heavy and already spawn subprocesses, so thread orchestration avoids extra process-pool overhead. Jobs share the project directory by default; `--worktrees` isolates them.
 
 ## Shared quality-gate job set
 
@@ -40,7 +40,7 @@ The canonical read-only gate in this repo runs these jobs in parallel:
 - `smoke`
 - `pytest`
 
-These jobs should stay non-mutating and safe under bitrab worktree parallelism.
+These jobs should stay non-mutating and safe to run in parallel in one directory.
 
 ## Mutation safety
 

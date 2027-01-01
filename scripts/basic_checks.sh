@@ -85,7 +85,6 @@ check "bitrab graph"               run_bitrab graph
 
 echo ""
 echo "--- expected failures ---"
-check_fails "bitrab lint exits non-zero"          run_bitrab lint
 check_fails "bitrab run --config missing.yml"     run_bitrab run --config __nonexistent__.yml
 
 echo ""

@@ -32,6 +32,13 @@ def artifact_dir(project_dir: Path, job_name: str) -> Path:
     return project_dir / ".bitrab" / "artifacts" / sanitize_name(job_name)
 
 
+def reset_job_outputs(job_name: str, project_dir: Path) -> None:
+    """Delete what a previous run of *job_name* stored, so it cannot leak into this run."""
+    stored = artifact_dir(project_dir, job_name)
+    if stored.exists():
+        shutil.rmtree(stored)
+
+
 def collect_artifacts(
     job: JobConfig,
     project_dir: Path,
@@ -120,6 +127,8 @@ def inject_dependencies(
                 dest_dir.mkdir(parents=True, exist_ok=True)
             for fname in filenames:
                 src = Path(dirpath) / fname
+                if src == artifact_src / DOTENV_REPORT_NAME:
+                    continue  # bitrab's own bookkeeping, not a user artifact
                 dest = target_dir / src.relative_to(artifact_src)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest)
@@ -129,7 +138,8 @@ def inject_dependencies(
 # Dotenv report: artifacts: reports: dotenv:
 # ---------------------------------------------------------------------------
 
-DOTENV_STORE = ".bitrab/artifacts/{job_name}/.dotenv_report"
+DOTENV_REPORT_NAME = ".dotenv_report"
+DOTENV_STORE = ".bitrab/artifacts/{job_name}/" + DOTENV_REPORT_NAME
 
 
 def collect_dotenv_report(

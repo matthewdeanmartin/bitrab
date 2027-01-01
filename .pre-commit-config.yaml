@@ -18,14 +18,13 @@ repos:
       - id: detect-private-key
       - id: forbid-new-submodules
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.10
+    rev: v0.17.8
     hooks:
       - id: ruff
         exclude: ^dead_code/
         args: [
           "--config",
           "pyproject.toml",
-          "--fix",
         ]
   - repo: https://github.com/pre-commit/pygrep-hooks
     rev: v1.10.0  # Use the ref you want to point at

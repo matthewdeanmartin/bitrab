@@ -19,7 +19,6 @@ from bitrab.cli import (
     cmd_debug,
     cmd_folder,
     cmd_graph,
-    cmd_lint,
     cmd_list,
     cmd_logs,
     cmd_run,
@@ -611,19 +610,6 @@ def test_cmd_validate_unexpected_exception(capsys, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# cmd_lint
-# ---------------------------------------------------------------------------
-
-
-def test_cmd_lint_exits_1(capsys):
-    args = argparse.Namespace()
-    with pytest.raises(SystemExit) as exc:
-        cmd_lint(args)
-    assert exc.value.code == 1
-    assert "not yet implemented" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------------------
 # cmd_watch
 # ---------------------------------------------------------------------------
 
@@ -820,12 +806,6 @@ def test_create_parser_validate_json_flag():
     parser = create_parser()
     args = parser.parse_args(["validate", "--json"])
     assert args.output_json is True
-
-
-def test_create_parser_lint_command():
-    parser = create_parser()
-    args = parser.parse_args(["lint"])
-    assert args.command == "lint"
 
 
 def test_create_parser_debug_command():

@@ -13,15 +13,16 @@ Keybindings:
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess  # nosec
 import sys
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from rich.text import Text
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.message import Message
 from textual.widgets import Button, Footer, Header, RichLog, Static, TabbedContent, TabPane
 
@@ -182,7 +183,7 @@ class PipelineApp(App[int]):
 
     TITLE = "bitrab – GitLab CI Runner"
     CSS = APP_CSS
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit_app", "Quit", show=True),
         Binding("c", "copy_log", "Copy log", show=True),
         Binding("X", "cancel_pipeline", "Cancel pipeline", show=True),
@@ -239,11 +240,9 @@ class PipelineApp(App[int]):
 
     def run_pipeline_worker(self) -> None:
         """Run inside a background thread. Calls orchestrator which uses ProcessPoolExecutor."""
-        try:
+        # A failure was already reported through on_pipeline_complete.
+        with contextlib.suppress(Exception):
             self.orchestrator.execute_pipeline_tui(self.pipeline, self)
-        except Exception:  # nosec B110
-            # on_pipeline_complete already called by orchestrator
-            pass
 
     # ------------------------------------------------------------------
     # Thread-safe callbacks (called via call_from_thread)
@@ -287,7 +286,7 @@ class PipelineApp(App[int]):
             try:
                 tab = tabbed.get_tab(tab_id)
                 if tab and STATUS_ICONS["running"] in str(tab.label):
-                    tab.label = self.job_label_for(job_name, "cancelled")  # type: ignore[assignment]
+                    tab.label = self.job_label_for(job_name, "cancelled")
             except Exception:  # nosec B110
                 pass
         if self.close_on_completion:
@@ -322,7 +321,7 @@ class PipelineApp(App[int]):
             tabbed = self.query_one(TabbedContent)
             tab = tabbed.get_tab(tab_id)
             if tab:
-                tab.label = job_label  # type: ignore[assignment]
+                tab.label = job_label
             if message.status == "running":
                 tabbed.active = tab_id
         except Exception:  # nosec B110
@@ -419,7 +418,7 @@ class PipelineApp(App[int]):
             try:
                 tab = tabbed.get_tab(tab_id)
                 if tab:
-                    tab.label = self.job_label_for(job.name, "pending")  # type: ignore[assignment]
+                    tab.label = self.job_label_for(job.name, "pending")
                 rich_log = self.query_one(f"#{tab_id} RichLog", RichLog)
                 rich_log.clear()
             except Exception:  # nosec B110

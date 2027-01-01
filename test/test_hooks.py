@@ -34,7 +34,8 @@ def test_hook_installs_fires_skips_and_uninstalls(repo: Path, monkeypatch):
     result = install_pre_push_hook(repo)
     content = result.path.read_text(encoding="utf-8")
     assert result.action == "installed"
-    assert START_MARKER in content and END_MARKER in content
+    assert START_MARKER in content
+    assert END_MARKER in content
 
     git(repo, "hook", "run", "pre-push")
     assert log.read_text(encoding="utf-8").strip() == "run --changed --incremental --no-tui"

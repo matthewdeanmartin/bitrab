@@ -201,7 +201,8 @@ class TestSanitizeKey:
 
     def test_path_separators_hashed(self):
         s = sanitize_cache_key("feature/foo")
-        assert "/" not in s and "\\" not in s
+        assert "/" not in s
+        assert "\\" not in s
 
     def test_distinct_unsafe_keys_do_not_collide(self):
         assert sanitize_cache_key("feature/foo") != sanitize_cache_key("feature?foo")
@@ -230,7 +231,6 @@ class TestSafeCopy2:
     """
 
     def test_overwrites_existing_file_with_correct_content(self, tmp_path):
-        pass
 
         src = tmp_path / "src.bin"
         dest = tmp_path / "dest.bin"
@@ -344,8 +344,7 @@ class TestPolicyAndWhen:
         store = make_store(tmp_path)
         target = tmp_path / "target"
         target.mkdir()
-        cache = CacheConfig(paths=["out/"], key="never-saved")
-        assert restore_cache_entry(cache, "never-saved", store, target) is False
+        assert restore_cache_entry("never-saved", store, target) is False
         assert list(target.iterdir()) == []
 
     def test_no_matches_saves_nothing(self, tmp_path):
@@ -391,9 +390,8 @@ class TestLocking:
         try:
             target = tmp_path / "target"
             target.mkdir()
-            cache = CacheConfig(paths=["out/"], key="k")
             # Skips with a warning instead of raising / failing the job.
-            assert restore_cache_entry(cache, "k", store, target, lock_timeout=0.2) is False
+            assert restore_cache_entry("k", store, target, lock_timeout=0.2) is False
             assert not (target / "out").exists()
         finally:
             holder.release()

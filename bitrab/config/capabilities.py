@@ -14,9 +14,12 @@ Usage::
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+
+from bitrab.config.refs import parse_ref_filter
 
 
 class DiagnosticLevel(str, Enum):
@@ -109,7 +112,7 @@ def check_cache_block(owner: str, raw: Any, diags: list[CapabilityDiagnostic]) -
             )
 
 
-def iter_jobs(raw_config: dict[str, Any]):
+def iter_jobs(raw_config: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield (name, job_dict) for every job definition in *raw_config*.
 
     Hidden templates (keys starting with ``.'``) are skipped — they are not
@@ -228,6 +231,17 @@ def check_capabilities(raw_config: dict[str, Any]) -> list[CapabilityDiagnostic]
                     message=f"Job '{job_name}': 'trigger:' jobs cannot be executed locally.",
                 )
             )
+
+        # only/except: ref filters work; the other forms cannot be evaluated
+        for keyword in ("only", "except"):
+            for problem in parse_ref_filter(job_data.get(keyword), keyword)[1]:
+                diags.append(
+                    CapabilityDiagnostic(
+                        level=DiagnosticLevel.ERROR,
+                        feature=keyword,
+                        message=f"Job '{job_name}': '{problem}' is not supported locally; bitrab refuses to run this job.",
+                    )
+                )
 
         # inputs: at job level
         if "inputs" in job_data:

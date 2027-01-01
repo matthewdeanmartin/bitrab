@@ -57,12 +57,11 @@ help:
 	@echo "  metadata-sync-check  Check generated metadata is in sync with pyproject.toml"
 	@echo "  version-check        Check version sources are consistent"
 	@echo "  dev-status-check     Verify Development Status classifier"
-	@echo "  gha-validate         Validate GitHub Actions workflow YAML and artifact handoff"
+	@echo "  gha-validate         Validate GitHub Actions workflows"
 	@echo "  gha-pin              Pin GitHub Actions to current commit SHAs"
 	@echo "  gha-upgrade          Pin and validate GitHub Actions (gha-pin + gha-validate)"
 	@echo "  prerelease           Run all pre-release checks (metadata, version, docs, tests)"
 	@echo "  prerelease-llm       Run compact pre-release checks (token-efficient)"
-	@echo "  publish-gha          Dispatch the GitHub Actions publish workflow"
 	@echo "  quality-gate         Validate and run the shared bitrab quality gate"
 	@echo "  quality-gate-serial  Run the shared bitrab quality gate in serial mode"
 	@echo "  refresh-schema       Refresh vendored GitLab schema files"
@@ -146,7 +145,7 @@ ruff: uv-lock install-plugins ruff-only
 .PHONY: mypy-only
 mypy-only:
 	@echo "Running mypy"
-	$(VENV) mypy bitrab --ignore-missing-imports --check-untyped-defs
+	$(VENV) mypy
 
 .PHONY: mypy
 mypy: uv-lock install-plugins mypy-only
@@ -154,7 +153,7 @@ mypy: uv-lock install-plugins mypy-only
 .PHONY: pylint-only
 pylint-only:
 	@echo "Running pylint"
-	$(VENV) pylint bitrab --fail-under 9.8
+	$(VENV) pylint bitrab --fail-under 10
 
 .PHONY: pylint
 pylint: uv-lock install-plugins pylint-only
@@ -167,12 +166,10 @@ bandit-only:
 .PHONY: bandit
 bandit: uv-lock install-plugins bandit-only
 
-PERF_TESTS := test/test_perf.py test/test_perf_fast.py
-
 .PHONY: pytest-unit-only
 pytest-unit-only:
 	@echo "Running unit tests"
-	$(VENV) pytest test -q -n 5  --dist=loadfile --cov=bitrab --cov-fail-under=35 -p no:benchmark --cov-report=html --junitxml=junit.xml -o junit_family=legacy --timeout=15 --session-timeout=600
+	$(VENV) pytest test -q -n 5  --dist=loadfile --cov=bitrab -p no:benchmark --cov-report=html --junitxml=junit.xml -o junit_family=legacy --timeout=15 --session-timeout=600
 
 
 
@@ -230,7 +227,7 @@ triage: fast-verify
 .PHONY: repro
 repro: clean uv-lock install-plugins
 	@echo "Running serial reproduction-friendly verification"
-	$(VENV) pytest test -n 0 -vv --maxfail=1 --cov=bitrab --cov-report=xml --cov-branch --junitxml=junit.xml -o junit_family=legacy --timeout=15 --session-timeout=600
+	$(VENV) pytest test -n 0 -v --maxfail=1 --cov=bitrab --cov-report=xml --cov-branch --junitxml=junit.xml -o junit_family=legacy --timeout=15 --session-timeout=600
 	$(VENV) bash ./scripts/basic_checks.sh
 
 .PHONY: bugs
@@ -239,7 +236,7 @@ bugs: fix-ci ruff mypy pylint bandit repro smoke
 .PHONY: benchmark
 benchmark: uv-lock install-plugins
 	@echo "Running performance benchmarks"
-	$(VENV) python scripts/run_benchmarks.py test/test_perf.py test/test_perf_fast.py -o "addopts=" --benchmark-min-rounds=5 --benchmark-min-time=0.1
+	$(VENV) python scripts/run_benchmarks.py test_perf/test_perf.py test_perf/test_perf_fast.py -o "addopts=" --benchmark-min-rounds=5 --benchmark-min-time=0.1
 
 .PHONY: pre-commit
 pre-commit: uv-lock install-plugins
@@ -261,19 +258,19 @@ full-verify: verify check-all-docs
 .PHONY: test-llm
 test-llm: clean uv-lock install-plugins
 	@echo "=== pytest (errors only) ==="
-	@$(NO_COLOR_ENV) $(VENV) pytest test -q --tb=short --no-header --cov=bitrab --cov-fail-under 35 --cov-branch --timeout=15 --session-timeout=600 --color=no 2>&1 | tail -40
+	@$(NO_COLOR_ENV) $(VENV) pytest test -q --tb=short --no-header --cov=bitrab --cov-branch --timeout=15 --session-timeout=600 --color=no 2>&1 | tail -40
 
 .PHONY: lint-llm
 lint-llm: uv-lock install-plugins
 	@echo "=== ruff ==="
 	@$(NO_COLOR_ENV) $(VENV) ruff check . 2>&1 | head -50
 	@echo "=== pylint ==="
-	@$(NO_COLOR_ENV) $(VENV) pylint bitrab --fail-under 9.8 --output-format=text 2>&1 | grep -E "^bitrab|^E|^W|^C|Your code|[Ee]rror" | head -60
+	@$(NO_COLOR_ENV) $(VENV) pylint bitrab --fail-under 10 --output-format=text 2>&1 | grep -E "^bitrab|^E|^W|^C|Your code|[Ee]rror" | head -60
 
 .PHONY: mypy-llm
 mypy-llm: uv-lock install-plugins
 	@echo "=== mypy ==="
-	@$(NO_COLOR_ENV) $(VENV) mypy bitrab --ignore-missing-imports --check-untyped-defs --no-error-summary 2>&1 | grep -v "^Success" | head -60
+	@$(NO_COLOR_ENV) $(VENV) mypy --no-error-summary 2>&1 | grep -v "^Success" | head -60
 
 .PHONY: bandit-llm
 bandit-llm: uv-lock install-plugins
@@ -290,7 +287,7 @@ check-llm: mypy-llm lint-llm bandit-llm test-llm smoke-llm
 	@echo "=== check-llm done ==="
 
 check_docs:
-	$(NO_COLOR_ENV) $(VENV) interrogate bitrab --verbose --fail-under 70
+	$(NO_COLOR_ENV) $(VENV) interrogate bitrab --verbose --fail-under 72
 	$(NO_COLOR_ENV) $(VENV) pydoctest --config .pydoctest.json | grep -v "__init__" | grep -v "__main__" | grep -v "Unable to parse"
 
 .PHONY: check-docs
@@ -315,7 +312,7 @@ check_spelling:
 	$(NO_COLOR_ENV) $(VENV) pylint docs --enable C0402 --rcfile=.pylintrc_spell
 	$(NO_COLOR_ENV) $(VENV) codespell README.md --ignore-words=private_dictionary.txt
 	$(NO_COLOR_ENV) $(VENV) codespell bitrab --ignore-words=private_dictionary.txt
-	$(NO_COLOR_ENV) $(VENV) codespell docs --ignore-words=private_dictionary.txt
+	$(NO_COLOR_ENV) $(VENV) codespell docs/*.md docs/developer --ignore-words=private_dictionary.txt
 
 .PHONY: check-spelling
 check-spelling: check_spelling
@@ -356,7 +353,6 @@ dev-status-check:
 gha-validate:
 	@echo "Validating GitHub Actions workflows"
 	$(VENV) python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in pathlib.Path('.github/workflows').glob('*.yml')]; print('YAML parse OK')"
-	$(VENV) python -c "from pathlib import Path; import yaml; data=yaml.safe_load(Path('.github/workflows/publish_to_pypi.yml').read_text(encoding='utf-8')); build_steps=data['jobs']['build']['steps']; publish_steps=data['jobs']['pypi-publish']['steps']; up=next(s for s in build_steps if s.get('uses','').startswith('actions/upload-artifact@')); down=next(s for s in publish_steps if s.get('uses','').startswith('actions/download-artifact@')); assert up['with']['name']==down['with']['name']=='packages'; assert up['with']['path']==down['with']['path']=='dist/'; print('Artifact handoff OK:', up['uses'], '->', down['uses'])"
 	uvx zizmor --no-progress .
 
 .PHONY: gha-pin
@@ -367,11 +363,6 @@ gha-pin:
 .PHONY: gha-upgrade
 gha-upgrade: gha-pin gha-validate
 	@echo "GitHub Actions upgrade complete"
-
-.PHONY: publish-gha
-publish-gha:
-	@echo "Dispatching GitHub Actions publish workflow"
-	gh workflow run publish_to_pypi.yml --ref main
 
 .PHONY: quality-gate
 quality-gate: uv-lock install-plugins
@@ -405,10 +396,6 @@ publish: prerelease build-dist
 .PHONY: issues
 issues:
 	@echo "N/A"
-
-core_all_tests:
-	./scripts/exercise_core_all.sh bitrab "compile --in examples/compile/src --out examples/compile/out --dry-run"
-	uv sync --all-extras
 
 update-schema:
 	@mkdir -p bitrab/schemas

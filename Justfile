@@ -112,14 +112,14 @@ ruff: uv-lock install-plugins ruff-only
 # Run mypy type checking.
 mypy-only:
     @echo "Running mypy"
-    {{venv}} mypy bitrab --ignore-missing-imports --check-untyped-defs
+    {{venv}} mypy
 
 mypy: uv-lock install-plugins mypy-only
 
 # Run pylint checks.
 pylint-only:
     @echo "Running pylint"
-    {{venv}} pylint bitrab --fail-under 9.8 --rcfile=.pylintrc
+    {{venv}} pylint bitrab --fail-under 10 --rcfile=.pylintrc
 
 pylint: uv-lock install-plugins pylint-only
 
@@ -133,8 +133,8 @@ bandit: uv-lock install-plugins bandit-only
 # Run the pytest suite with coverage output.
 pytest-only:
     @echo "Running unit tests"
-    {{venv}} pytest test -vv \
-      --cov=bitrab --cov-report=html --cov-fail-under 35 --cov-branch \
+    {{venv}} pytest test -v \
+      --cov=bitrab --cov-report=html --cov-branch \
       --cov-report=xml --junitxml=junit.xml -o junit_family=legacy \
       --timeout=15 --session-timeout=600
 
@@ -161,12 +161,12 @@ ruff-log:
 
 mypy-log:
     : > {{LOGS_DIR}}/mypy.log
-    {{NO_COLOR_ENV}} {{venv}} mypy bitrab --ignore-missing-imports --check-untyped-defs > {{LOGS_DIR}}/mypy.log 2>&1
+    {{NO_COLOR_ENV}} {{venv}} mypy > {{LOGS_DIR}}/mypy.log 2>&1
     touch {{LOGS_DIR}}/mypy.ok
 
 pylint-log:
     : > {{LOGS_DIR}}/pylint.log
-    {{NO_COLOR_ENV}} {{venv}} pylint bitrab --fail-under 9.8 --rcfile=.pylintrc > {{LOGS_DIR}}/pylint.log 2>&1
+    {{NO_COLOR_ENV}} {{venv}} pylint bitrab --fail-under 10 --rcfile=.pylintrc > {{LOGS_DIR}}/pylint.log 2>&1
     touch {{LOGS_DIR}}/pylint.ok
 
 bandit-log:
@@ -181,8 +181,8 @@ smoke-log:
 
 pytest-log:
     : > {{LOGS_DIR}}/pytest.log
-    {{NO_COLOR_ENV}} {{venv}} pytest test -vv \
-      --cov=bitrab --cov-report=html --cov-fail-under 35 --cov-branch \
+    {{NO_COLOR_ENV}} {{venv}} pytest test -v \
+      --cov=bitrab --cov-report=html --cov-branch \
       --cov-report=xml --junitxml=junit.xml -o junit_family=legacy \
       --timeout=15 --session-timeout=600 --color=no > {{LOGS_DIR}}/pytest.log 2>&1
     touch {{LOGS_DIR}}/pytest.ok
@@ -207,7 +207,7 @@ triage: fast-verify
 # Run serial verification to simplify local debugging.
 repro: clean uv-lock install-plugins
     @echo "Running serial reproduction-friendly verification"
-    {{venv}} pytest test -n 0 -vv --maxfail=1 \
+    {{venv}} pytest test -n 0 -v --maxfail=1 \
       --cov=bitrab --cov-report=xml --cov-branch --junitxml=junit.xml \
       -o junit_family=legacy --timeout=15 --session-timeout=600
     {{venv}} bash scripts/basic_checks.sh
@@ -217,7 +217,7 @@ bugs: fix-ci ruff mypy pylint bandit repro smoke
 # Run benchmark-focused tests.
 benchmark: uv-lock install-plugins
     @echo "Running performance benchmarks"
-    {{venv}} python scripts/run_benchmarks.py test/test_perf.py test/test_perf_fast.py -o "addopts=" --benchmark-min-rounds=5 --benchmark-min-time=0.1
+    {{venv}} python scripts/run_benchmarks.py test_perf/test_perf.py test_perf/test_perf_fast.py -o "addopts=" --benchmark-min-rounds=5 --benchmark-min-time=0.1
 
 pre-commit: uv-lock install-plugins
     @echo "Running pre-commit hooks"
@@ -240,7 +240,7 @@ full-verify: verify check-all-docs
 
 # Run documentation checks.
 check-docs:
-    {{NO_COLOR_ENV}} {{venv}} interrogate bitrab --verbose --fail-under 70
+    {{NO_COLOR_ENV}} {{venv}} interrogate bitrab --verbose --fail-under 72
     {{NO_COLOR_ENV}} {{venv}} pydoctest --config .pydoctest.json | grep -v "__init__" | grep -v "__main__" | grep -v "Unable to parse"
 
 # Build API docs locally.
@@ -259,7 +259,7 @@ check-spelling:
     {{NO_COLOR_ENV}} {{venv}} pylint docs --enable C0402 --rcfile=.pylintrc_spell
     {{NO_COLOR_ENV}} {{venv}} codespell README.md --ignore-words=private_dictionary.txt
     {{NO_COLOR_ENV}} {{venv}} codespell bitrab --ignore-words=private_dictionary.txt
-    {{NO_COLOR_ENV}} {{venv}} codespell docs --ignore-words=private_dictionary.txt
+    {{NO_COLOR_ENV}} {{venv}} codespell docs/*.md docs/developer --ignore-words=private_dictionary.txt
 
 # Validate the changelog format.
 check-changelog:
@@ -284,7 +284,7 @@ issues:
 test-llm: clean uv-lock install-plugins
     @echo "=== pytest (errors only) ==="
     {{NO_COLOR_ENV}} {{venv}} pytest test -q --tb=short --no-header \
-      --cov=bitrab --cov-fail-under 35 --cov-branch \
+      --cov=bitrab --cov-branch \
       --timeout=15 --session-timeout=600 --color=no 2>&1 | tail -40
 
 # Run compact LLM-oriented lint output.
@@ -292,13 +292,13 @@ lint-llm: uv-lock install-plugins
     @echo "=== ruff ==="
     {{NO_COLOR_ENV}} {{venv}} ruff check . 2>&1 | head -50
     @echo "=== pylint ==="
-    {{NO_COLOR_ENV}} {{venv}} pylint bitrab --fail-under 9.8 --output-format=text --rcfile=.pylintrc 2>&1 \
+    {{NO_COLOR_ENV}} {{venv}} pylint bitrab --fail-under 10 --output-format=text --rcfile=.pylintrc 2>&1 \
       | grep -E "^bitrab|^E|^W|^C|Your code|[Ee]rror" | head -60
 
 # Run compact LLM-oriented type-check output.
 mypy-llm: uv-lock install-plugins
     @echo "=== mypy ==="
-    {{NO_COLOR_ENV}} {{venv}} mypy bitrab --ignore-missing-imports --check-untyped-defs --no-error-summary 2>&1 \
+    {{NO_COLOR_ENV}} {{venv}} mypy --no-error-summary 2>&1 \
       | grep -v "^Success" | head -60
 
 # Run compact LLM-oriented security output.

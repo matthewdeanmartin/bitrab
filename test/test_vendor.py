@@ -58,7 +58,7 @@ def test_offline_loader_rejects_unvendored_remote_without_network(tmp_path):
     config = write_root(tmp_path, url)
 
     with patch("urllib3.PoolManager", side_effect=AssertionError("network opened")):
-        with pytest.raises(GitlabRunnerError, match="not vendored.*offline mode"):
+        with pytest.raises(GitlabRunnerError, match=r"not vendored.*offline mode"):
             ConfigurationLoader(tmp_path, offline=True).load_config(config)
 
 

@@ -19,6 +19,7 @@ import certifi
 import urllib3
 from ruamel.yaml import YAML
 
+from bitrab.config.paths import is_remote_url, project_root_for, resolve_local_include
 from bitrab.exceptions import GitlabRunnerError
 from bitrab.toml_backend import load_file
 from bitrab.utils.filelock import FileLock
@@ -191,6 +192,8 @@ def _includes(config: dict[str, Any]) -> list[Any]:
 def _remote_url(include: Any) -> str | None:
     # Future include:template and include:project support should resolve those
     # references to URLs here, then reuse this same lockfile and payload path.
+    if isinstance(include, str):
+        return include if is_remote_url(include) else None
     if not isinstance(include, dict):
         return None
     value = include.get("remote") or include.get("url")
@@ -205,6 +208,7 @@ def _discover_root_remotes(config_path: Path) -> set[str]:
     """Discover remote URLs through the root configuration's local include graph."""
     remotes: set[str] = set()
     seen: set[Path] = set()
+    root = project_root_for(config_path)
 
     def visit(path: Path) -> None:
         resolved = path.resolve()
@@ -220,9 +224,9 @@ def _discover_root_remotes(config_path: Path) -> set[str]:
             if url:
                 remotes.add(url)
             elif isinstance(include, str):
-                visit(resolved.parent / include)
+                visit(resolve_local_include(root, resolved.parent, include))
             elif isinstance(include, dict) and isinstance(include.get("local"), str):
-                visit(resolved.parent / include["local"])
+                visit(resolve_local_include(root, resolved.parent, include["local"]))
 
     visit(config_path)
     return remotes
@@ -257,12 +261,12 @@ def _toml(entries: list[VendorEntry]) -> str:
 def vendor(config_path: Path, fetcher: Callable[[str], bytes] = fetch_url) -> VendorResult:
     """Refresh every remote include reachable from *config_path*."""
     config_path = config_path.resolve()
-    root = config_path.parent
+    root = project_root_for(config_path)
     state = vendor_dir(root)
     state.mkdir(parents=True, exist_ok=True)
     with FileLock(state / "vendor.lock.lock"):
         previous = load_lock(root)
-        pending = list(sorted(_discover_root_remotes(config_path)))
+        pending = sorted(_discover_root_remotes(config_path))
         payloads: dict[str, bytes] = {}
         while pending:
             url = pending.pop(0)
@@ -309,7 +313,7 @@ def vendor(config_path: Path, fetcher: Callable[[str], bytes] = fetch_url) -> Ve
 def check_vendor(config_path: Path) -> list[str]:
     """Return drift and coverage errors without accessing the network."""
     config_path = config_path.resolve()
-    root = config_path.parent
+    root = project_root_for(config_path)
     errors: list[str] = []
     state = vendor_dir(root)
     with FileLock(state / "vendor.lock.lock"):
@@ -326,7 +330,7 @@ def check_vendor(config_path: Path) -> list[str]:
             if actual != entry.sha256:
                 errors.append(f"Vendored file hash mismatch: {path} ({entry.url})")
 
-        pending = list(sorted(_discover_root_remotes(config_path)))
+        pending = sorted(_discover_root_remotes(config_path))
         seen: set[str] = set()
         while pending:
             url = pending.pop(0)

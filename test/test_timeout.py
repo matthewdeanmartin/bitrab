@@ -39,8 +39,14 @@ def bash_available() -> bool:
 bash_required = pytest.mark.skipif(not bash_available(), reason="Bash not available")
 
 
+class FakeStdin(io.StringIO):
+    def reconfigure(self, **_kwargs):
+        return None
+
+
 class _FakeCapturePopen:
     def __init__(self, *args, **kwargs):
+        self.stdin = FakeStdin()
         self.returncode = None
         self.killed = False
         self.communicate_calls = 0
@@ -67,7 +73,7 @@ class _FakeStreamPopen:
     def __init__(self, *args, **kwargs):
         self.stdout = io.StringIO("")
         self.stderr = io.StringIO("")
-        self.stdin = io.StringIO()
+        self.stdin = FakeStdin()
         self.returncode = None
         self.killed = threading.Event()
 
@@ -93,7 +99,7 @@ class _FakeStreamPopen:
 
 
 @pytest.mark.parametrize(
-    "value, expected",
+    ("value", "expected"),
     [
         (None, None),
         ("", None),

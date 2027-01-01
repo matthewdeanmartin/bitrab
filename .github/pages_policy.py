@@ -2,10 +2,10 @@
 
 import base64
 import hashlib
-from html.parser import HTMLParser
-from pathlib import Path
 import re
 import sys
+from html.parser import HTMLParser
+from pathlib import Path
 
 
 class Assets(HTMLParser):
@@ -43,10 +43,10 @@ class Assets(HTMLParser):
 
 def protect(page):
     html = page.read_text(encoding="utf-8")
-    header = re.split(r"</head\s*>|<body\b", html, maxsplit=1, flags=re.I)[0]
-    if not html.strip() or re.search(r'''<meta\s+http-equiv=["']?content-security-policy\b''', header, re.I):
+    header = re.split(r"</head\s*>|<body\b", html, maxsplit=1, flags=re.IGNORECASE)[0]
+    if not html.strip() or re.search(r"""<meta\s+http-equiv=["']?content-security-policy\b""", header, re.IGNORECASE):
         return
-    head = re.search(r"<head(?:\s[^>]*)?>\s*(?:<meta\s+charset=[^>]+>)?", html, re.I)
+    head = re.search(r"<head(?:\s[^>]*)?>\s*(?:<meta\s+charset=[^>]+>)?", html, re.IGNORECASE)
     if not head:
         raise ValueError(f"No head in {page}")
     assets = Assets()
@@ -59,9 +59,9 @@ def protect(page):
         "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data:; font-src 'self' data:"
     )
     tags = f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
-    if not re.search(r'''<meta\s+name=["']?referrer\b''', html, re.I):
+    if not re.search(r"""<meta\s+name=["']?referrer\b""", html, re.IGNORECASE):
         tags += '\n<meta name="referrer" content="no-referrer">'
-    page.write_text(html[:head.end()] + "\n" + tags + "\n" + html[head.end():], encoding="utf-8", newline="\n")
+    page.write_text(html[: head.end()] + "\n" + tags + "\n" + html[head.end() :], encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

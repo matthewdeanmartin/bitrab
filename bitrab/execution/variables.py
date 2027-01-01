@@ -1,16 +1,76 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import subprocess  # nosec B404
 import time
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from bitrab.models.pipeline import JobConfig
 
 REMOTE_URL_RE = re.compile(r"[:/]([^/]+)/([^/.]+?)(?:\.git)?$")
 GIT_FIELD_SEP = "\x1f"
+VARIABLE_REFERENCE_RE = re.compile(r"\$\$|\$([A-Za-z_]\w*)|\$\{([A-Za-z_]\w*)\}", re.ASCII)
+
+
+def escape_references(value: str) -> str:
+    """Protect *value* from expansion, using GitLab's ``$$`` escape for a literal ``$``."""
+    return value.replace("$", "$$")
+
+
+def stringify_variable(value: Any) -> str:
+    """Convert a YAML scalar to the text GitLab would put in the environment."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def normalize_variables(raw: Any) -> dict[str, str]:
+    """Convert a raw ``variables:`` mapping to strings.
+
+    Accepts numbers, booleans and the ``{value:, description:, expand:}`` form.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, str] = {}
+    for key, value in raw.items():
+        if isinstance(value, Mapping):
+            text = stringify_variable(value.get("value"))
+            result[str(key)] = escape_references(text) if value.get("expand") is False else text
+        else:
+            result[str(key)] = stringify_variable(value)
+    return result
+
+
+def expand_variables(variables: Mapping[str, str], outer: Mapping[str, str]) -> dict[str, str]:
+    """Expand ``$VAR`` and ``${VAR}`` references between *variables*.
+
+    References may point at other entries in any order, or at *outer*.  A variable
+    that refers to itself (``PATH: "$PATH:/opt/bin"``) gets the outer value.
+    Unknown names expand to nothing and ``$$`` becomes a literal ``$``.
+    """
+    resolved: dict[str, str] = {}
+
+    def resolve(name: str, chain: tuple[str, ...]) -> str:
+        if name not in variables or name in chain:
+            return outer.get(name, "")
+        if name not in resolved:
+            inner = (*chain, name)
+
+            def replace(match: re.Match[str]) -> str:
+                reference = match.group(1) or match.group(2)
+                return resolve(reference, inner) if reference else "$"
+
+            resolved[name] = VARIABLE_REFERENCE_RE.sub(replace, variables[name])
+        return resolved[name]
+
+    return {name: resolve(name, ()) for name in variables}
 
 
 def parse_dotenv(text: str) -> dict[str, str]:
@@ -130,9 +190,35 @@ def project_identity_from_remote(remote_url: str) -> tuple[str, str, str]:
     project_namespace = m.group(1)
     project_path = f"{m.group(1)}/{m.group(2)}"
     project_url = re.sub(r"git@([^:]+):(.+?)(?:\.git)?$", r"https://\1/\2", remote_url)
-    if project_url.endswith(".git"):
-        project_url = project_url[:-4]
+    project_url = project_url.removesuffix(".git")
     return project_namespace, project_path, project_url
+
+
+def github_default_branch() -> str:
+    """Read the repository's default branch from the GitHub Actions event payload."""
+    try:
+        payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        return str(payload["repository"]["default_branch"])
+    except (KeyError, OSError, TypeError, ValueError):
+        return ""
+
+
+def local_default_branch(project_dir: Path) -> str:
+    """Return the default branch name as far as the local clone knows it.
+
+    Prefers what ``origin/HEAD`` points at, then the usual names on the remote,
+    then the same names locally.  Uses a single git call: this runs on every start.
+    """
+    listing = git(["for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/origin", "refs/heads"], project_dir)
+    refs = dict(line.partition(" ")[::2] for line in listing.splitlines())
+    remote_head = refs.get("refs/remotes/origin/HEAD", "")
+    if remote_head:
+        return remote_head.removeprefix("refs/remotes/origin/")
+    for prefix in ("refs/remotes/origin/", "refs/heads/"):
+        for name in ("main", "master"):
+            if prefix + name in refs:
+                return name
+    return ""
 
 
 def derive_github_actions_variables() -> dict[str, str]:
@@ -181,7 +267,7 @@ def derive_github_actions_variables() -> dict[str, str]:
             branch = github_ref_name
             tag = ""
 
-    ref_name = tag if tag else branch
+    ref_name = tag or branch
     ref_slug = ref_name.replace("/", "-")[:63]
 
     # GITHUB_REPOSITORY is "owner/repo"
@@ -306,7 +392,7 @@ def derive_git_variables(project_dir: Path) -> dict[str, str]:
     short_sha = sha[:8] if sha else ""
     branch = git(["branch", "--show-current"], project_dir)
     tag = git(["describe", "--tags", "--exact-match", "HEAD"], project_dir)
-    ref_name = tag if tag else branch
+    ref_name = tag or branch
     ref_slug = ref_name.replace("/", "-")[:63]  # GitLab slugifies refs
 
     # Remote URL → derive CI_PROJECT_NAMESPACE / CI_PROJECT_PATH
@@ -344,8 +430,8 @@ class VariableManager:
     """
 
     def __init__(self, base_variables: dict[str, str] | None = None, project_dir: Path | None = None):
-        self.base_variables = base_variables or {}
-        self.project_dir = project_dir or Path.cwd()
+        self.base_variables = normalize_variables(base_variables)
+        self.project_dir = (project_dir or Path.cwd()).resolve()
         self.gitlab_ci_vars = self.get_gitlab_ci_variables()
 
         # Load .env / .bitrab.env from the project root.  These simulate
@@ -356,7 +442,7 @@ class VariableManager:
         # that what's in .gitlab-ci.yml is always authoritative.
         self.dotenv_vars = load_dotenv_files(self.project_dir)
 
-        # Pre-compute the shared base environment (os.environ + built-ins + base vars).
+        # Pre-compute everything outside the pipeline file (os.environ + built-ins + .env).
         # Strip per-job CI vars that may be leaking in from a parent bitrab/GitLab
         # process — otherwise a nested run inherits stale per-job state (e.g. a
         # pytest job inside `bitrab run` seeing the outer job's CI_JOB_DIR).
@@ -366,7 +452,6 @@ class VariableManager:
         self.shared_base_env = base
         self.shared_base_env.update(self.gitlab_ci_vars)
         self.shared_base_env.update(self.dotenv_vars)
-        self.shared_base_env.update(self.base_variables)
 
     def get_gitlab_ci_variables(self) -> dict[str, str]:
         """
@@ -396,6 +481,7 @@ class VariableManager:
             # Commit metadata from GitHub env is already set; also run git so
             # CI_COMMIT_TITLE and CI_COMMIT_MESSAGE are populated (GitHub does
             # not expose these directly).
+            base["CI_DEFAULT_BRANCH"] = github_default_branch() or local_default_branch(self.project_dir)
             git_vars = derive_git_variables(self.project_dir)
             for key in ("CI_COMMIT_TITLE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TIMESTAMP", "CI_COMMIT_AUTHOR"):
                 if git_vars.get(key):
@@ -415,6 +501,7 @@ class VariableManager:
             # Project filesystem
             "CI_PROJECT_DIR": str(self.project_dir),
             "CI_PROJECT_NAME": self.project_dir.name,
+            "CI_DEFAULT_BRANCH": local_default_branch(self.project_dir),
             # Per-job values — overwritten in prepare_environment()
             "CI_JOB_ID": "",
             "CI_JOB_STAGE": "",
@@ -425,12 +512,26 @@ class VariableManager:
         base.update(derive_git_variables(self.project_dir))
         return base
 
-    def prepare_environment(self, job: JobConfig) -> dict[str, str]:
+    def rules_environment(self, job: JobConfig) -> dict[str, str]:
+        """Return the variables that *job*'s ``rules:`` and ref filters can see."""
+        env = self.shared_base_env.copy()
+        env.update(expand_variables({**self.base_variables, **job.variables}, env))
+        return env
+
+    def prepare_environment(
+        self,
+        job: JobConfig,
+        extra_env: Mapping[str, str] | None = None,
+        project_dir: Path | None = None,
+    ) -> dict[str, str]:
         """
         Prepare environment variables for job execution.
 
         Args:
             job: The job configuration.
+            extra_env: Literal variables that rank below ``variables:``, such as
+                dotenv reports from upstream jobs.
+            project_dir: Checkout the job runs in when it is not the project root.
 
         Returns:
             A dictionary of prepared environment variables.
@@ -441,10 +542,19 @@ class VariableManager:
         # Start from the pre-computed base instead of os.environ.copy()
         env = self.shared_base_env.copy()
 
-        # Apply job-specific variables
-        env.update(job.variables)
-        env["CI_JOB_STAGE"] = job.stage
-        env["CI_JOB_NAME"] = job.name
-        env["CI_JOB_ID"] = str(job_id_counter)
+        predefined = {
+            "CI_JOB_STAGE": job.stage,
+            "CI_JOB_NAME": job.name,
+            "CI_JOB_ID": str(job_id_counter),
+        }
+        if project_dir is not None:
+            predefined["CI_PROJECT_DIR"] = str(project_dir)
+
+        # Predefined values go in first so variables can refer to them, and again
+        # last because jobs cannot override them.
+        env.update(extra_env or {})
+        env.update(predefined)
+        env.update(expand_variables({**self.base_variables, **job.variables}, env))
+        env.update(predefined)
 
         return env

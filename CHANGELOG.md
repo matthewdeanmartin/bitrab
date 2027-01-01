@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Changed
+- Jobs now share the project directory by default. Previously a stage with several jobs ran in git worktrees of HEAD while a single-job stage ran in the real folder, so adding a second job could break the first. Use `--worktrees` or `use_git_worktrees = true` to isolate parallel jobs.
+- Configurations GitLab would reject now fail instead of being skipped: jobs in an undefined stage and `rules: if` expressions that do not parse.
+- References between variables (`$NAME`, `${NAME}`) are expanded before the job starts, as GitLab does. Use `$$` for a literal dollar sign.
+- `include: local` paths are resolved from the project root first, with or without a leading slash, and only then relative to the including file.
+
+### Added
+- `only:` and `except:` ref filters. Jobs that use other forms, such as `only: variables`, are refused instead of run unfiltered.
+- Full `rules: if` syntax: single quotes, `null`, comparing two variables, parentheses, regex flags, escaped slashes, and patterns held in variables. Rules can see job-level and `.env` variables, and `CI_DEFAULT_BRANCH` is set.
+- Top-level `before_script` and `after_script`, the `.pre` and `.post` stages, nested script lists, number, boolean and `{value:, description:}` variables, and the `include: "https://..."` shorthand.
+
+### Removed
+- The `bitrab lint` command, which was never implemented, and the unused dependencies argcomplete, colorlog, importlib_resources, packaging, toml and tomlkit.
+
+### Fixed
+- A failing `allow_failure: true` job no longer causes every later job to be skipped while the run reports success.
+- Commands that read stdin (`cat`, `ssh`, `ffmpeg`) no longer swallow the rest of the script and turn a failing job green.
+- Jobs are no longer dropped silently when `stages:` is missing or a `.pre`/`.post` stage is used.
+- `when: manual` jobs no longer start by themselves when a rule without its own `when:` matches.
+- `trigger:` jobs are refused instead of being reported as passed. Use `--jobs` or `--stage` to run the rest of the pipeline.
+- In `needs:` pipelines, jobs that depend on a skipped or manual job are skipped too.
+- Ctrl-C stops the run instead of counting as a job failure and being retried.
+- Artifacts left over from a job's previous run are no longer passed to later jobs, and `.dotenv_report` no longer appears in the project directory.
+- `before_script` and `script` run in one shell, so exports, `cd` and activated virtualenvs carry over. An empty `before_script: []` now overrides the default.
+- `CI_PROJECT_DIR` is an absolute path and points at the worktree when one is used, `CI_PROJECT_NAME` is set, and `.bitrab/.bitrab-ci.yml` runs its jobs in the project root.
+- `workflow:` is no longer run as if it were a job.
+
 ## [0.5.0] - 2026-07-07
 ### Added
 - GitLab `!reference` support resolved against the merged include graph before `extends`, including nested references, list splicing, scalar lookup, missing-target diagnostics, depth limits, and circular-reference detection.

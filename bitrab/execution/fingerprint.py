@@ -41,7 +41,7 @@ root* (never a worktree) so parallel worktree jobs share one store.
 from __future__ import annotations
 
 import contextlib
-import datetime
+import datetime as dt
 import glob
 import hashlib
 import json
@@ -51,6 +51,7 @@ import subprocess  # nosec
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from bitrab.__about__ import __version__
 from bitrab.execution.artifacts import DOTENV_STORE, artifact_dir
@@ -89,7 +90,7 @@ def lock_path(root: Path, job_name: str) -> Path:
     return root / f"{sanitize_job_name(job_name)}.lock"
 
 
-def canonical_json(payload: dict) -> str:
+def canonical_json(payload: dict[str, Any]) -> str:
     """Return a canonical (sorted-keys, compact) JSON encoding of *payload*."""
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
@@ -99,7 +100,7 @@ def canonical_json(payload: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def read_record(root: Path, job_name: str, lock_timeout: float = LOCK_TIMEOUT_SECONDS) -> dict | None:
+def read_record(root: Path, job_name: str, lock_timeout: float = LOCK_TIMEOUT_SECONDS) -> dict[str, Any] | None:
     """Read the recorded fingerprint for a job, or None on any kind of miss.
 
     A missing file, corrupt JSON, or lock timeout all return None — a miss is
@@ -135,7 +136,7 @@ def write_record(
     record = {
         "fingerprint": fingerprint,
         "status": "success",
-        "completed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+        "completed_at": dt.datetime.now(dt.UTC).isoformat(),
         "bitrab": __version__,
     }
     root.mkdir(parents=True, exist_ok=True)

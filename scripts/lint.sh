@@ -2,10 +2,11 @@
 set -euo pipefail
 
 if [[ "${CI:-}" == "" ]]; then
-  . ./global_variables.sh
+  . "$(dirname "$0")/global_variables.sh"
 fi
 
 export UV_NO_SYNC=true
-# uv --active run ruff format "$PACKAGE_DIR"
-uv run --active ruff check --fix .
-uv run --active pylint "$PACKAGE_DIR" --fail-under 9.8
+uv run --active ruff check .
+uv run --active isort --check-only .
+uv run --active black --check "$PACKAGE_DIR" test
+uv run --active pylint "$PACKAGE_DIR" --fail-under 10

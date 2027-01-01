@@ -274,7 +274,6 @@ def stage_matched_paths(cache: CacheConfig, source_dir: Path, staged_dir: Path) 
 
 
 def restore_cache_entry(
-    cache: CacheConfig,
     key: str,
     root: Path,
     target_dir: Path,
@@ -350,7 +349,7 @@ def restore_caches(
         if cache.policy == "push":
             continue
         key = resolve_cache_key(cache, env, target_dir)
-        restore_cache_entry(cache, key, root, target_dir, lock_timeout=lock_timeout)
+        restore_cache_entry(key, root, target_dir, lock_timeout=lock_timeout)
 
 
 def save_caches(

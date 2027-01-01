@@ -485,10 +485,10 @@ class TestLoadParallelConfig:
 
 
 class TestLoadWorktreeConfig:
-    def test_default_root_is_none(self, tmp_path):
+    def test_disabled_without_root_by_default(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[project]\nname = 'foo'\n")
         cfg = load_worktree_config(tmp_path)
-        assert cfg.enabled
+        assert not cfg.enabled
         assert cfg.root is None
 
     def test_relative_root_resolves_from_project_dir(self, tmp_path):

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 if [[ "${CI:-}" == "" ]]; then
-  . ./global_variables.sh
+  . "$(dirname "$0")/global_variables.sh"
 fi
 
 rm -rf dist
